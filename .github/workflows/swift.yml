@@ -8,16 +8,22 @@ on:
 
 jobs:
   test-linux:
-    name: Build & Test (Ubuntu 24.04 — Swift 6.4)
+    name: Build & Test (Ubuntu 24.04 — Swift 6.4.3)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Swift 6.4
-        uses: swift-actions/setup-swift@v2
-        with:
-          swift-version: "6.4"
+      - name: Install Swift 6.4.3 Toolchain (Official Swift.org)
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            binutils libc6-dev libcurl4-openssl-dev libedit2 \
+            libgcc-13-dev libncurses-dev libpython3-dev libsqlite3-0 \
+            libstdc++-13-dev libxml2-dev libz3-dev pkg-config zlib1g-dev
+          curl -fsSL https://download.swift.org/swift-6.4.3-release/ubuntu2404/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE-ubuntu24.04.tar.gz \
+            | sudo tar -xz --strip-components=1 -C /usr/local
+          echo "/usr/local/usr/bin" >> "$GITHUB_PATH"
 
       - name: Verify Swift version
         run: swift --version
