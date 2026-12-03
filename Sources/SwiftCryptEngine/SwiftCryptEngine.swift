@@ -1,121 +1,110 @@
 import Foundation
 
-@main
-struct SwiftCryptEngine {
-    static func main() {
-        setbuf(stdout, nil)
-        print("=======================================")
-        print("  🔒 Welcome to SwiftCryptEngine 🗜️  ")
-        print("=======================================")
-        
-        while true {
-            print("\nPlease select an algorithm to demonstrate:")
-            print("1. Caesar Cipher (Cryptography)")
-            print("2. Vigenère Cipher (Cryptography)")
-            print("3. XOR Cipher (Cryptography)")
-            print("4. Huffman Coding (Compression)")
-            print("5. LZW Compression (Compression)")
-            print("0. Exit")
-            print("> ", terminator: "")
-            
-            guard let choice = readLine(), let option = Int(choice) else {
-                print("Invalid input. Please try again.")
-                continue
-            }
-            
-            if option == 0 {
-                print("Exiting SwiftCryptEngine. Goodbye!")
-                break
-            }
-            
-            print("\nEnter the text you want to process:")
-            print("> ", terminator: "")
-            guard let text = readLine(), !text.isEmpty else {
-                print("Text cannot be empty.")
-                continue
-            }
-            
-            switch option {
-            case 1:
-                demoCaesar(text: text)
-            case 2:
-                demoVigenere(text: text)
-            case 3:
-                demoXOR(text: text)
-            case 4:
-                demoHuffman(text: text)
-            case 5:
-                demoLZW(text: text)
-            default:
-                print("Invalid option selected.")
-            }
+/// Namespace and metadata for the SwiftCryptEngine library.
+public enum SwiftCryptEngine: Sendable {
+    /// Semantic version of the SwiftCryptEngine package.
+    public static let version = "3.0.0"
+}
+
+/// Typed errors thrown by cryptographic, key-derivation, envelope, and compression operations in `SwiftCryptEngine`.
+public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible {
+    /// Input string is not valid Base64-encoded data.
+    case invalidBase64
+    /// Input string is not a valid even-length hexadecimal string.
+    case invalidHexString
+    /// Decrypted or decompressed byte sequence is not valid UTF-8 text.
+    case invalidUTF8Data
+    /// Encountered a character other than `'0'` or `'1'` in a Huffman bitstream.
+    case invalidBitstream(Character)
+    /// Compressed data stream is truncated, out-of-range, or structurally invalid.
+    case corruptedCompressedData
+    /// Attempted to decompress with an uninitialized Huffman tree.
+    case emptyHuffmanTree
+    /// Provided cryptographic key length does not match algorithm requirements.
+    case invalidKeyLength(expected: Int, actual: Int)
+    /// Provided cryptographic nonce length does not match algorithm requirements.
+    case invalidNonceLength(expected: Int, actual: Int)
+    /// Provided authentication tag length does not match algorithm requirements.
+    case invalidTagLength(expected: Int, actual: Int)
+    /// Key derivation parameters (iteration count, PRK length, or output length) are out of valid bounds.
+    case invalidKeyDerivationParameters
+    /// AEAD authentication tag or CMT-4 key commitment verification failed; no plaintext is released.
+    case authenticationFailed
+    /// Sealed vault envelope header or structure is truncated, corrupted, or uses an incompatible mode.
+    case malformedEnvelope
+    /// Sealed vault envelope specifies an unsupported wire-format version.
+    case unsupportedEnvelopeVersion(UInt8)
+
+    public var description: String {
+        switch self {
+        case .invalidBase64:
+            return "The provided string is not valid Base64-encoded data."
+        case .invalidHexString:
+            return "The provided string is not valid hexadecimal data."
+        case .invalidUTF8Data:
+            return "The resulting byte sequence could not be decoded as valid UTF-8 text."
+        case .invalidBitstream(let character):
+            return "Invalid bit character '\(character)' in binary stream; expected '0' or '1'."
+        case .corruptedCompressedData:
+            return "The compressed payload is corrupted or truncated."
+        case .emptyHuffmanTree:
+            return "Huffman tree has not been initialized before decompression."
+        case .invalidKeyLength(let expected, let actual):
+            return "Invalid key length: expected \(expected) bytes, received \(actual) bytes."
+        case .invalidNonceLength(let expected, let actual):
+            return "Invalid nonce length: expected \(expected) bytes, received \(actual) bytes."
+        case .invalidTagLength(let expected, let actual):
+            return "Invalid authentication tag length: expected \(expected) bytes, received \(actual) bytes."
+        case .invalidKeyDerivationParameters:
+            return "Key derivation parameters are out of valid cryptographic bounds."
+        case .authenticationFailed:
+            return "Authentication failed: ciphertext, associated data, or key commitment is invalid."
+        case .malformedEnvelope:
+            return "The encrypted CryptVault envelope is malformed, truncated, or mode-mismatched."
+        case .unsupportedEnvelopeVersion(let version):
+            return "Unsupported CryptVault envelope wire version: \(version)."
         }
     }
-    
-    static func demoCaesar(text: String) {
-        print("\n--- Caesar Cipher ---")
-        let shift = 3
-        print("Original Text: \(text)")
-        print("Shift Value: \(shift)")
-        let encrypted = CaesarCipher.encrypt(text, shift: shift)
-        print("Encrypted: \(encrypted)")
-        let decrypted = CaesarCipher.decrypt(encrypted, shift: shift)
-        print("Decrypted: \(decrypted)")
-        print("---------------------")
+}
+
+/// Bit-level and byte-level metrics describing the efficiency of a lossless compression pass.
+public struct CompressionStats: Sendable, Equatable, CustomStringConvertible {
+    /// Size of the uncompressed input in bits.
+    public let originalBits: Int
+    /// Size of the compressed representation in bits.
+    public let compressedBits: Int
+
+    /// Size of the uncompressed input in bytes (rounded up to whole bytes).
+    public var originalBytes: Int {
+        (originalBits + 7) / 8
     }
-    
-    static func demoVigenere(text: String) {
-        print("\n--- Vigenère Cipher ---")
-        let keyword = "SWIFT"
-        print("Original Text: \(text)")
-        print("Keyword: \(keyword)")
-        let encrypted = VigenereCipher.encrypt(text, keyword: keyword)
-        print("Encrypted: \(encrypted)")
-        let decrypted = VigenereCipher.decrypt(encrypted, keyword: keyword)
-        print("Decrypted: \(decrypted)")
-        print("-----------------------")
+
+    /// Size of the compressed representation in bytes (rounded up to whole bytes).
+    public var compressedBytes: Int {
+        (compressedBits + 7) / 8
     }
-    
-    static func demoXOR(text: String) {
-        print("\n--- XOR Cipher ---")
-        let key = "SECRET"
-        print("Original Text: \(text)")
-        print("Key: \(key)")
-        let encrypted = XORCipher.encryptToBase64(text, key: key)
-        print("Encrypted (Base64): \(encrypted)")
-        if let decrypted = XORCipher.decryptFromBase64(encrypted, key: key) {
-            print("Decrypted: \(decrypted)")
-        } else {
-            print("Decryption failed.")
-        }
-        print("------------------")
+
+    /// Ratio of `compressedBits / originalBits` (`0.0` when `originalBits == 0`).
+    /// Values below `1.0` indicate size reduction.
+    public var compressionRatio: Double {
+        guard originalBits > 0 else { return 0.0 }
+        return Double(compressedBits) / Double(originalBits)
     }
-    
-    static func demoHuffman(text: String) {
-        print("\n--- Huffman Coding ---")
-        let huffman = HuffmanCoding()
-        print("Original Text: \(text)")
-        
-        // Before compressing, we must build the tree
-        huffman.buildTree(from: text)
-        let compressed = huffman.compress(text)
-        print("Compressed (Binary String): \(compressed)")
-        
-        let decompressed = huffman.decompress(compressed)
-        print("Decompressed: \(decompressed)")
-        print("----------------------")
+
+    /// Percentage of bits saved (`(1.0 - compressionRatio) * 100.0`).
+    /// Positive values indicate space saved; negative values indicate expansion overhead.
+    public var spaceSavingsPercentage: Double {
+        guard originalBits > 0 else { return 0.0 }
+        return (1.0 - compressionRatio) * 100.0
     }
-    
-    static func demoLZW(text: String) {
-        print("\n--- LZW Compression ---")
-        print("Original Text: \(text)")
-        let compressed = LZW.compress(text)
-        print("Compressed (Int Array): \(compressed)")
-        if let decompressed = LZW.decompress(compressed) {
-            print("Decompressed: \(decompressed)")
-        } else {
-            print("Decompression failed.")
-        }
-        print("-----------------------")
+
+    public init(originalBits: Int, compressedBits: Int) {
+        self.originalBits = max(0, originalBits)
+        self.compressedBits = max(0, compressedBits)
+    }
+
+    public var description: String {
+        let savings = String(format: "%.2f", spaceSavingsPercentage)
+        return "\(originalBytes) B (\(originalBits) bits) -> \(compressedBytes) B (\(compressedBits) bits) [\(savings)% saved]"
     }
 }

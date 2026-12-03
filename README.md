@@ -1,84 +1,250 @@
-# SwiftCryptEngine 🔒🗜️
+# SwiftCryptEngine
 
-A lightweight, pure-Swift command-line engine implementing standard cryptographic ciphers and data compression algorithms from scratch. 
+[![Swift 6.4](https://img.shields.io/badge/Swift-6.4-F05138?logo=swift&logoColor=white)](https://www.swift.org)
+[![Platforms](https://img.shields.io/badge/Platforms-macOS_14%2B_%7C_Linux_%7C_iOS_17%2B_%7C_visionOS-blue)](https://www.swift.org/platform-support/)
+[![NIST SP 800-232](https://img.shields.io/badge/AEAD-NIST_SP_800--232_Ascon-0A66C2)](docs/CRYPTOGRAPHIC_RESEARCH.md)
+[![Swift CI](https://github.com/ChiefVenzox/SwiftCryptEngine/actions/workflows/swift.yml/badge.svg)](https://github.com/ChiefVenzox/SwiftCryptEngine/actions/workflows/swift.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-This project was built to demonstrate core computer science principles—such as tree data structures, bitwise operations, dictionary-based compression, and polyalphabetic substitution—using clean Swift syntax and modern software testing practices.
+**SwiftCryptEngine** is a zero-dependency, pure-Swift cryptographic and lossless compression engine engineered for **Swift 6.4**.
 
----
+At its core, v3.0 introduces a high-assurance, misuse-resistant encryption stack built on a fundamentally distinct cryptographic paradigm from traditional block ciphers and Merkle–Damgård hashes: the **320-bit Bit-Sliced MonkeyDuplex Sponge (`Ascon-AEAD128`, NIST SP 800-232)** paired with a **256-bit Key-Committing Sealed Envelope System (`CryptVault` / `SCE1`)**, alongside pure-Swift `SHA-256`, `HMAC-SHA256`, `HKDF`, `PBKDF2`, classical educational ciphers, and lossless data compression (`HuffmanCoding` and `LZW`).
 
-## 🚀 Features
-
-### 1. Cryptography (Encryption/Decryption)
-* **Caesar Cipher:** Simple substitution cipher shifting character Unicode scalar values. Supports large and negative shift boundaries.
-* **Vigenère Cipher:** Polyalphabetic substitution cipher using a key phrase to shift letters dynamically.
-* **XOR Cipher:** Bitwise symmetric encryption mapping data bytes against a secret key using the XOR (`^`) operator, outputted in standard Base64 format.
-
-### 2. Compression (Lossless)
-* **Huffman Coding:** A frequency-based frequency-sorted binary tree algorithm. It builds an optimal prefix tree (Huffman Tree) for the input text, generates variable-length bit codes, and compresses text into a binary stream.
-* **LZW (Lempel-Ziv-Welch):** A dictionary-based compression algorithm that dynamically builds a translation table as it reads data, converting repeating patterns into integer codes.
-
-### 3. CLI Interactive Sandbox
-* A interactive terminal menu allowing you to input custom text strings and immediately see the compression/encryption ratios, key outputs, and verification checks.
-
-### 4. Robust Unit Testing
-* Built with Apple's modern **Swift Testing** framework, including edge cases (boundary checks, large shifts, negative shifts, binary-only check, and full string reconstruction).
+> **Cryptographic Research Paper:** Read [**`docs/CRYPTOGRAPHIC_RESEARCH.md`**](docs/CRYPTOGRAPHIC_RESEARCH.md) for a code-level mathematical analysis of [`SHA256.swift`](Sources/SwiftCryptEngine/SHA256.swift) (Merkle–Damgård / Davies–Meyer ARX compression) versus [`AsconAEAD.swift`](Sources/SwiftCryptEngine/AsconAEAD.swift) (320-bit MonkeyDuplex Sponge & 64×5-bit algebraic S-boxes) and how [`CryptVault.swift`](Sources/SwiftCryptEngine/CryptVault.swift) achieves **IND-CCA2**, **INT-CTXT**, and **CMT-4 Key Commitment**.
 
 ---
 
-## 🛠️ Requirements & Installation
+## Architecture Overview
 
-* macOS 14.0+ / Linux
-* Swift 6.0+ / Xcode 15.0+
+```mermaid
+flowchart LR
+    subgraph Vault["Modern AEAD & Key-Schedule Stack"]
+        direction TB
+        CV["CryptVault (SCE1 Envelope)<br/>256-bit Master Key • CMT-4 Commitment"]
+        Ascon["Ascon-AEAD128 (NIST SP 800-232)<br/>320-bit MonkeyDuplex Sponge • Bit-Sliced S-Box"]
+        KDF["KeyDerivation (RFC 5869 & RFC 8018)<br/>HKDF-SHA256 • PBKDF2-HMAC-SHA256"]
+        SHA["SHA256 & CryptoSecurity<br/>FIPS 180-4 • ConstantTime • CSPRNG"]
+        CV --> KDF
+        CV --> Ascon
+        KDF --> SHA
+        Ascon --> SHA
+    end
 
-To clone and run this project locally:
+    subgraph ClassicAndCompress["Classical Ciphers & Lossless Compression"]
+        direction TB
+        Classic["Classical Ciphers<br/>Caesar • Vigenère • XOR"]
+        Comp["Lossless Compression<br/>Huffman Tree/Archive • UTF-8 LZW"]
+    end
 
+    CLI["swift-crypt CLI<br/>(Interactive Sandbox & --demo)"] --> Vault
+    CLI --> ClassicAndCompress
+    Apps["SwiftPM Consumers<br/>(macOS • Linux • iOS • visionOS)"] --> Vault
+    Apps --> ClassicAndCompress
+```
+
+---
+
+## Cryptographic & Compression Modules
+
+### 1. Modern Authenticated Encryption & Key Schedule (Production Architecture)
+* **`CryptVault` (`SCE1` 256-Bit Key-Committing Envelope):** Misuse-resistant envelope encryption supporting both 256-bit [`SymmetricKey`](Sources/SwiftCryptEngine/CryptoSecurity.swift) instances and `PBKDF2`-stretched passphrases. Derives a unique per-message 128-bit subkey and a 128-bit **CMT-4 key commitment** via `HKDF-SHA256`, authenticates the entire 58-byte binary header + length-framed Associated Data (`AAD`), and verifies tags in constant time before releasing any plaintext.
+* **`AsconAEAD` (NIST SP 800-232 `Ascon-AEAD128`):** Pure-Swift 320-bit **MonkeyDuplex Sponge** ($r = 128\text{-bit rate}, c = 192\text{-bit hidden capacity}$) using 64 parallel 5-bit bit-sliced S-boxes (`Keccak-χ` core). Uses **zero lookup tables** and **zero modular additions (`&+`)**, eliminating CPU cache-timing leaks in pure software.
+* **`HKDF` & `PBKDF2` (`KeyDerivation`):** Standards-compliant **RFC 5869 `HKDF-SHA256`** extract-and-expand subkey derivation and **RFC 8018 `PBKDF2-HMAC-SHA256`** password stretching with precomputed HMAC pads.
+* **`SHA256` & `CryptoSecurity`:** Pure-Swift **FIPS 180-4 `SHA-256`** and **RFC 2104 `HMAC-SHA256`**, backed by [`ConstantTime`](Sources/SwiftCryptEngine/CryptoSecurity.swift) comparison/zeroization, OS CSPRNG [`CryptoRandom`](Sources/SwiftCryptEngine/CryptoSecurity.swift), and log-redacted [`SymmetricKey`](Sources/SwiftCryptEngine/CryptoSecurity.swift).
+
+### 2. Lossless Data Compression
+* **`HuffmanCoding` & `HuffmanArchive`:** Deterministic canonical optimal prefix-tree encoder supporting single-symbol edge cases, full Unicode, bit-level `CompressionStats`, and self-contained bit-packed binary archives (8 variable-length prefix bits per `UInt8`).
+* **`LZW` (Lempel-Ziv-Welch):** Byte-level UTF-8 dynamic dictionary compressor handling arbitrary Unicode, emojis, CRLF grapheme clusters, `KwKwK` sequences, and raw byte buffers.
+
+### 3. Classical & Educational Ciphers
+* **`CaesarCipher`:** Overflow-safe modular ASCII shift cipher (`Int.min...Int.max`) with `rot13` and 25-candidate `bruteForce` cryptanalysis.
+* **`VigenereCipher`:** Single-pass ASCII polyalphabetic shift cipher immune to locale case-folding anomalies.
+* **`XORCipher`:** Symmetric repeating-key bitwise stream cipher with Swift 6.4 `Span<UInt8>` fast paths, Base64/Hex codecs, and typed error validation.
+
+---
+
+## Algorithm Complexity & Security Matrix
+
+| Module | Paradigm / Standard | Security Class | Time Complexity | Space Complexity |
+| :--- | :--- | :--- | :--- | :--- |
+| **`CryptVault`** | `HKDF`/`PBKDF2` + `Ascon-AEAD128` (`SCE1`) | **IND-CCA2 • INT-CTXT • CMT-4 (256-bit key)** | `O(n + iterations)` | `O(n)` |
+| **`AsconAEAD`** | **NIST SP 800-232** MonkeyDuplex Sponge | **IND-CCA2 • INT-CTXT (128-bit single-key)** | `O(n + \|AAD\|)` | `O(n)` (`O(1)` sponge state) |
+| **`SHA256` / `HKDF`** | **FIPS 180-4 / RFC 2104 / RFC 5869** | **128-bit Collision • 256-bit Preimage** | `O(n)` | `O(1)` auxiliary |
+| **`PBKDF2`** | **RFC 8018** Iterated HMAC Stretching | **Configurable Work Factor** | `O(iterations × blocks)` | `O(1)` auxiliary |
+| **`HuffmanCoding`** | Canonical Optimal Prefix Tree | Lossless Statistical Compression | `O(n + k² log k)` | `O(n + k)` |
+| **`LZW`** | Dynamic Byte-Stream Dictionary | Lossless Dictionary Compression | `O(n)` expected | `O(d)` dictionary |
+| **`Caesar` / `Vigenère` / `XOR`** | Classical Substitution & Bitwise XOR | Educational / Non-AEAD | `O(n)` | `O(n)` |
+
+---
+
+## Requirements & Installation
+
+* **Swift:** `6.4+` (`Xcode 27.0+` on Apple platforms; unified **Swift Build** system)
+* **Platforms:** Linux (`Ubuntu 22.04+ / 24.04+`, `x86_64` & `aarch64`), `macOS 14.0+`, `iOS 17.0+`, `tvOS 17.0+`, `watchOS 10.0+`, `visionOS 1.0+`
+
+### Clone & Build CLI
 ```bash
-# Clone the repository
 git clone https://github.com/ChiefVenzox/SwiftCryptEngine.git
-
-# Navigate into the project folder
 cd SwiftCryptEngine
+swift build -c release
+```
+
+### Add via Swift Package Manager
+```swift
+dependencies: [
+    .package(url: "https://github.com/ChiefVenzox/SwiftCryptEngine.git", from: "3.0.0")
+],
+targets: [
+    .target(
+        name: "YourTarget",
+        dependencies: ["SwiftCryptEngine"]
+    )
+]
 ```
 
 ---
 
-## 💻 How to Run
+## Usage
 
-### Run the CLI Tool
-Build and run the interactive suite directly from the command line:
+### 1. Command-Line Interface (`swift-crypt`)
 ```bash
+# Launch the interactive 8-module CLI sandbox
 swift run
+
+# Run an automated showcase of CryptVault, Ascon-AEAD128, SHA-256/HKDF, Ciphers & Compression
+swift run swift-crypt --demo
+
+# Display help and version
+swift run swift-crypt --help
 ```
 
-### Run Unit Tests
-Verify correctness of the cryptographic and compression engines:
+### 2. Modern Authenticated Encryption (`CryptVault` & `AsconAEAD`)
+
+```swift
+import SwiftCryptEngine
+
+// A. 256-Bit SymmetricKey Sealed Vault (IND-CCA2 + CMT-4 Key Commitment)
+let masterKey = SymmetricKey(size: .bits256) // CSPRNG-generated, log-redacted
+let sealedToken = try CryptVault.sealToBase64(
+    "Classified financial ledger entry 🔒",
+    using: masterKey,
+    associatedData: "tenant:acme|record:9041"
+)
+let restoredText = try CryptVault.openFromBase64(
+    sealedToken,
+    using: masterKey,
+    associatedData: "tenant:acme|record:9041"
+)
+
+// B. Passphrase-Protected Vault (PBKDF2-HMAC-SHA256 -> HKDF -> Ascon-AEAD128)
+let backupEnvelope = try CryptVault.sealToBase64(
+    "Sovereign recovery seed phrase",
+    passphrase: "correct-horse-battery-staple",
+    associatedData: "vault:cold-storage",
+    iterations: 100_000
+)
+let unlockedSeed = try CryptVault.openFromBase64(
+    backupEnvelope,
+    passphrase: "correct-horse-battery-staple",
+    associatedData: "vault:cold-storage"
+)
+
+// C. Direct NIST SP 800-232 Ascon-AEAD128 MonkeyDuplex Sponge
+let asconKey = CryptoRandom.bytes(count: AsconAEAD.keyByteCount)
+let box = try AsconAEAD.seal(
+    plaintext: Array("Low-latency IoT telemetry".utf8),
+    key: asconKey,
+    associatedData: Array("sensor:node-07".utf8)
+)
+let decryptedTelemetry = try AsconAEAD.open(
+    box,
+    key: asconKey,
+    associatedData: Array("sensor:node-07".utf8)
+)
+```
+
+### 3. Hashing, Key Derivation & Lossless Compression
+
+```swift
+import SwiftCryptEngine
+
+// SHA-256, HMAC-SHA256 & HKDF-SHA256
+let digestHex = SHA256.hashHex("Verify artifact integrity")
+let macHex    = SHA256.hmac(message: "Payload", key: "shared-key")
+let subkey    = try HKDF.deriveKey(
+    inputKeyMaterial: Array("master-secret".utf8),
+    salt: CryptoRandom.bytes(count: 16),
+    info: Array("domain:subkey".utf8),
+    outputByteCount: 32
+)
+
+// Self-Contained Bit-Packed Huffman Archive & UTF-8 LZW
+let archive = HuffmanCoding.compressToArchive("the quick brown fox jumps over the lazy dog")
+let decoded = try HuffmanCoding.decompressArchive(archive)
+
+let lzwCodes = LZW.compress("TOBEORNOTTOBEORTOBEORNOT — Unicode 🔒")
+let lzwPlain = try LZW.decompressThrowing(lzwCodes)
+```
+
+---
+
+## Testing & Standards Verification
+
+Run the complete **Swift Testing** suite:
+
 ```bash
 swift test
 ```
 
+Verified test vectors include:
+* **NIST SP 800-232 (`Ascon-AEAD128`):** 14 official `LWC_AEAD_KAT_128_128` vectors across 0B, 1B, 6B, 8B, 9B, 16B, 17B, and 32B rate/word boundaries + bit-flip forgery rejection across ciphertext, tag, nonce, and AAD.
+* **NIST FIPS 180-4 & IETF RFC 4231:** Single-block and multi-block `SHA-256` and `HMAC-SHA256` vectors.
+* **IETF RFC 5869 & RFC 6070 / RFC 7914:** `HKDF-SHA256` extract/expand and `PBKDF2-HMAC-SHA256` multi-block stretching vectors.
+* **Envelope Security (`CryptVault`):** IND-CPA ciphertext uniqueness, AAD transplant defense, CMT-4 commitment tamper rejection, and KDF mode-confusion rejection.
+
 ---
 
-## 📂 Project Structure
+## Project Structure
 
 ```text
-Sources/
-  └── SwiftCryptEngine/
-      ├── SwiftCryptEngine.swift   # CLI Entry Point & Interactive Menu
-      ├── Ciphers.swift            # Caesar & Vigenère Implementations
-      ├── XORCipher.swift          # Bitwise XOR Encryption
-      ├── HuffmanCoding.swift      # Binary tree-based Huffman Compression
-      └── LZW.swift                # Dictionary-based LZW Compression
-Tests/
-  └── SwiftCryptEngineTests/
-      └── SwiftCryptEngineTests.swift # Modern Unit Tests using Swift Testing
+SwiftCryptEngine/
+├── Package.swift                                      # Swift 6.4 manifest (library + CLI + tests)
+├── docs/
+│   └── CRYPTOGRAPHIC_RESEARCH.md                      # Research paper: SHA-256 vs. Ascon Duplex Sponge & CryptVault
+├── Sources/
+│   ├── SwiftCryptEngine/                              # Core library module (Swift 6 strict Sendable)
+│   │   ├── SwiftCryptEngine.swift                     # Version metadata, typed SwiftCryptError & CompressionStats
+│   │   ├── CryptoSecurity.swift                       # ConstantTime, OS CSPRNG CryptoRandom & SymmetricKey
+│   │   ├── AsconAEAD.swift                            # NIST SP 800-232 Ascon-AEAD128 MonkeyDuplex Sponge
+│   │   ├── CryptVault.swift                           # 256-bit Key-Committing SCE1 Sealed Envelope System
+│   │   ├── KeyDerivation.swift                        # RFC 5869 HKDF-SHA256 & RFC 8018 PBKDF2-HMAC-SHA256
+│   │   ├── SHA256.swift                               # Pure-Swift FIPS 180-4 SHA-256 & RFC 2104 HMAC-SHA256
+│   │   ├── Ciphers.swift                              # Classical CaesarCipher & VigenereCipher
+│   │   ├── XORCipher.swift                            # Classical XOR stream cipher (Span<UInt8>, Base64, Hex)
+│   │   ├── HuffmanCoding.swift                        # Deterministic Huffman tree & bit-packed HuffmanArchive
+│   │   └── LZW.swift                                  # UTF-8 byte-level Lempel-Ziv-Welch codec
+│   └── SwiftCryptEngineCLI/                           # Executable CLI target (swift-crypt)
+│       └── SwiftCryptEngineCLI.swift                  # Interactive sandbox & automated --demo showcase
+├── Tests/
+│   └── SwiftCryptEngineTests/
+│       └── SwiftCryptEngineTests.swift                # Parameterized Swift Testing suite & NIST/IETF KAT vectors
+├── .github/workflows/swift.yml                        # GitHub Actions CI for Swift 6.4
+└── LICENSE                                            # MIT License
 ```
 
 ---
 
-## 🤝 Contributing
+## Security Guidance
 
-Contributions, issues, and feature requests are welcome! Feel free to check the [issues page](https://github.com/yourusername/SwiftCryptEngine/issues).
+* **Use `CryptVault` or `AsconAEAD` for Encryption:** Always prefer [`CryptVault`](Sources/SwiftCryptEngine/CryptVault.swift) (for 256-bit keys, passphrases, and CMT-4 key commitment) or [`AsconAEAD`](Sources/SwiftCryptEngine/AsconAEAD.swift) (for direct 128-bit NIST SP 800-232 interoperability). Never use classical educational ciphers (`CaesarCipher`, `VigenereCipher`, `XORCipher`) to protect sensitive data.
+* **Compression Side Channels:** Do not compress payloads combining secret tokens and untrusted attacker-controlled strings prior to encryption (`CRIME`/`BREACH` length-oracle risk); see [`docs/CRYPTOGRAPHIC_RESEARCH.md`](docs/CRYPTOGRAPHIC_RESEARCH.md) §4.
 
-## 📄 License
+---
 
-This project is licensed under the MIT License.
+## Contributing
+
+Contributions, security audits, bug reports, and feature proposals are welcome! Feel free to open an issue or pull request on the [GitHub Issues page](https://github.com/ChiefVenzox/SwiftCryptEngine/issues).
+
+## License
+
+This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
