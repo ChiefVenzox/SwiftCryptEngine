@@ -11,7 +11,7 @@ public struct HuffmanArchive: Sendable, Equatable {
 
     public init(packedBytes: [UInt8], bitCount: Int, frequencies: [Character: Int]) {
         self.packedBytes = packedBytes
-        self.bitCount = max(0, bitCount)
+        self.bitCount = bitCount
         self.frequencies = frequencies
     }
 }
@@ -95,8 +95,14 @@ public final class HuffmanCoding {
                 nodes.sort(by: TreeNode.precedes)
                 let left = nodes.removeFirst()
                 let right = nodes.removeFirst()
+                let (combinedFrequency, overflow) = left.frequency.addingReportingOverflow(right.frequency)
+                guard !overflow else {
+                    self.root = nil
+                    self.encodingTable.removeAll()
+                    return
+                }
                 let parent = TreeNode.branch(
-                    frequency: left.frequency + right.frequency,
+                    frequency: combinedFrequency,
                     minCharacter: min(left.minCharacter, right.minCharacter),
                     left: left,
                     right: right
@@ -245,11 +251,32 @@ public final class HuffmanCoding {
             return ""
         }
 
-        let maxCapacityBits = archive.packedBytes.count * 8
         guard archive.bitCount > 0,
-              archive.bitCount <= maxCapacityBits,
               !archive.frequencies.isEmpty else {
             throw .corruptedCompressedData
+        }
+
+        let requiredByteCount = (archive.bitCount - 1) / 8 + 1
+        guard archive.packedBytes.count == requiredByteCount else {
+            throw .corruptedCompressedData
+        }
+        let validBitsInLastByte = archive.bitCount % 8
+        if validBitsInLastByte != 0 {
+            let paddingMask = UInt8((1 << (8 - validBitsInLastByte)) - 1)
+            guard let lastByte = archive.packedBytes.last,
+                  lastByte & paddingMask == 0 else {
+                throw .corruptedCompressedData
+            }
+        }
+
+        // Every decoded character consumes at least one bit. Reject impossible
+        // frequency tables before building a tree from untrusted metadata.
+        var totalFrequency = 0
+        for frequency in archive.frequencies.values {
+            guard frequency > 0, frequency <= archive.bitCount - totalFrequency else {
+                throw .corruptedCompressedData
+            }
+            totalFrequency += frequency
         }
 
         let coder = HuffmanCoding()
@@ -266,6 +293,18 @@ public final class HuffmanCoding {
         }
 
         let bitString = String(decoding: bitBytes, as: UTF8.self)
-        return try coder.decompressThrowing(bitString)
+        let decoded = try coder.decompressThrowing(bitString)
+        guard decoded.count == totalFrequency else {
+            throw .corruptedCompressedData
+        }
+
+        var decodedFrequencies: [Character: Int] = [:]
+        for character in decoded {
+            decodedFrequencies[character, default: 0] += 1
+        }
+        guard decodedFrequencies == archive.frequencies else {
+            throw .corruptedCompressedData
+        }
+        return decoded
     }
 }

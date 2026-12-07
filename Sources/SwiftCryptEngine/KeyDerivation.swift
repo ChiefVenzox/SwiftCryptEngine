@@ -92,9 +92,19 @@ public struct PBKDF2: Sendable {
             throw .invalidKeyDerivationParameters
         }
 
+        // RFC 8018 uses a 32-bit block index. Check the rounded length before
+        // arithmetic or allocation so oversized public inputs cannot trap.
+        let (roundedLength, overflow) = keyByteCount.addingReportingOverflow(hashLength - 1)
+        guard !overflow else {
+            throw .invalidKeyDerivationParameters
+        }
+        let blockCount = roundedLength / hashLength
+        guard UInt64(blockCount) <= UInt64(UInt32.max) else {
+            throw .invalidKeyDerivationParameters
+        }
+
         let passwordBytes = Array(password)
         let saltBytes = Array(salt)
-        let blockCount = (keyByteCount + hashLength - 1) / hashLength
 
         // Precompute inner and outer padded HMAC keys once across all PBKDF2 iterations!
         let blockSize = 64

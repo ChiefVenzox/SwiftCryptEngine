@@ -242,6 +242,19 @@ struct SwiftCryptEngineTests {
         )
     }
 
+    @Test("PBKDF2 rejects output lengths that overflow or exceed its 32-bit block index")
+    func testPBKDF2OversizedOutput() {
+        for length in [Int.max, Int(UInt32.max) * 32 + 1] {
+            #expect(throws: SwiftCryptError.invalidKeyDerivationParameters) {
+                try PBKDF2.deriveKey(
+                    passphrase: "password",
+                    salt: Array("salt".utf8),
+                    keyByteCount: length
+                )
+            }
+        }
+    }
+
     // MARK: - CryptVault (SCE1 256-Bit Key-Committing Envelope) Tests
 
     @Test("CryptVault — 256-Bit SymmetricKey IND-CCA2 & CMT-4 Key-Committing Round-Trip")
@@ -401,6 +414,71 @@ struct SwiftCryptEngineTests {
 
         let archive = HuffmanCoding.compressToArchive(input)
         #expect(try HuffmanCoding.decompressArchive(archive) == input)
+    }
+
+    @Test("Huffman rejects overflowing frequency metadata")
+    func testHuffmanOverflowingFrequencies() {
+        let coder = HuffmanCoding()
+        coder.buildTree(fromFrequencies: ["A": Int.max, "B": 1])
+        #expect(coder.getEncodingTable().isEmpty)
+
+        let archive = HuffmanArchive(
+            packedBytes: [0],
+            bitCount: 1,
+            frequencies: ["A": Int.max, "B": 1]
+        )
+        #expect(throws: SwiftCryptError.corruptedCompressedData) {
+            try HuffmanCoding.decompressArchive(archive)
+        }
+    }
+
+    @Test("Huffman archive rejects frequency metadata that disagrees with decoded data")
+    func testHuffmanMismatchedFrequencies() {
+        let archive = HuffmanCoding.compressToArchive("AAAA")
+        let tampered = HuffmanArchive(
+            packedBytes: archive.packedBytes,
+            bitCount: archive.bitCount,
+            frequencies: ["A": 3]
+        )
+        #expect(throws: SwiftCryptError.corruptedCompressedData) {
+            try HuffmanCoding.decompressArchive(tampered)
+        }
+
+        let mixedArchive = HuffmanCoding.compressToArchive("ABBA")
+        let changedDistribution = HuffmanArchive(
+            packedBytes: mixedArchive.packedBytes,
+            bitCount: mixedArchive.bitCount,
+            frequencies: ["A": 3, "B": 1]
+        )
+        #expect(throws: SwiftCryptError.corruptedCompressedData) {
+            try HuffmanCoding.decompressArchive(changedDistribution)
+        }
+    }
+
+    @Test("Huffman archive rejects nonzero padding and trailing bytes")
+    func testHuffmanNoncanonicalPackedBytes() {
+        let archive = HuffmanCoding.compressToArchive("AAA")
+        let nonzeroPadding = HuffmanArchive(
+            packedBytes: [archive.packedBytes[0] | 1],
+            bitCount: archive.bitCount,
+            frequencies: archive.frequencies
+        )
+        let trailingByte = HuffmanArchive(
+            packedBytes: archive.packedBytes + [0],
+            bitCount: archive.bitCount,
+            frequencies: archive.frequencies
+        )
+        for invalidArchive in [nonzeroPadding, trailingByte] {
+            #expect(throws: SwiftCryptError.corruptedCompressedData) {
+                try HuffmanCoding.decompressArchive(invalidArchive)
+            }
+        }
+
+        #expect(throws: SwiftCryptError.corruptedCompressedData) {
+            try HuffmanCoding.decompressArchive(
+                HuffmanArchive(packedBytes: [], bitCount: -1, frequencies: [:])
+            )
+        }
     }
 
     @Test(

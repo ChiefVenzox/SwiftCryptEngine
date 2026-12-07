@@ -16,6 +16,9 @@ struct SwiftCryptEngineCLI {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if let flag = arguments.first {
+            guard arguments.count == 1 else {
+                usageError("Expected exactly one option.")
+            }
             switch flag {
             case "--version", "-v":
                 print("SwiftCryptEngine v\(SwiftCryptEngine.version) (Swift 6.4)")
@@ -24,12 +27,13 @@ struct SwiftCryptEngineCLI {
                 printHelp()
                 return
             case "--demo":
-                runAutomatedDemo()
+                if !runAutomatedDemo() {
+                    FileHandle.standardError.write(Data("Demo verification failed.\n".utf8))
+                    exit(1)
+                }
                 return
             default:
-                print("Unknown option: \(flag)\n")
-                printHelp()
-                return
+                usageError("Unknown option: \(flag)")
             }
         }
 
@@ -46,36 +50,114 @@ struct SwiftCryptEngineCLI {
         return readLine()
     }
 
+    private static func promptTrimmed(_ label: String) -> String? {
+        prompt(label)?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func promptSecret(_ label: String) -> String? {
+        print(label, terminator: "")
+        flushOutput()
+
+        var terminal = termios()
+        guard isatty(STDIN_FILENO) == 1,
+              tcgetattr(STDIN_FILENO, &terminal) == 0 else {
+            return readLine()
+        }
+
+        var hidden = terminal
+        hidden.c_lflag &= ~tcflag_t(ECHO)
+        guard tcsetattr(STDIN_FILENO, TCSANOW, &hidden) == 0 else {
+            return readLine()
+        }
+        defer {
+            tcsetattr(STDIN_FILENO, TCSANOW, &terminal)
+            print()
+        }
+        return readLine()
+    }
+
+    private static func usageError(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("\(message)\nRun swift-crypt --help for usage.\n".utf8))
+        exit(2)
+    }
+
     private static func printHelp() {
         print("""
         SwiftCryptEngine v\(SwiftCryptEngine.version) — Pure-Swift AEAD Cryptography & Compression Engine
 
         USAGE:
-          swift run                     Launch the interactive CLI sandbox
-          swift run swift-crypt --demo  Run an automated showcase of all algorithms
-          swift run swift-crypt --help  Show this help message
-          swift run swift-crypt -v      Print package version
+          swift-crypt          Launch the interactive CLI sandbox
+          swift-crypt --demo   Run an automated showcase of all algorithms
+          swift-crypt --help   Show this help message
+          swift-crypt --version  Print package version
+
+        From this checkout, use: swift run swift-crypt [option]
         """)
     }
 
+    private static let usesColor: Bool = {
+        let environment = ProcessInfo.processInfo.environment
+        return isatty(STDOUT_FILENO) == 1
+            && environment["NO_COLOR"] == nil
+            && environment["TERM"] != nil
+            && environment["TERM"] != "dumb"
+    }()
+
+    private static func styled(_ text: String, as code: String) -> String {
+        guard usesColor else { return text }
+        return "\u{001B}[\(code)m\(text)\u{001B}[0m"
+    }
+
+    private static func printWelcome() {
+        let width = 58
+        let horizontal = String(repeating: "─", count: width)
+
+        func row(_ text: String, color: String? = nil) {
+            let content = "  \(text)"
+            let padding = String(repeating: " ", count: max(0, width - content.count))
+            let displayedContent = color.map { styled(content, as: $0) } ?? content
+            print("\(styled("│", as: "36"))\(displayedContent)\(padding)\(styled("│", as: "36"))")
+        }
+
+        print()
+        print(styled("╭\(horizontal)╮", as: "36"))
+        row("")
+        row("SWIFTCRYPTENGINE  v\(SwiftCryptEngine.version)", color: "1")
+        row("Explore cryptography and lossless compression")
+        row("")
+        print(styled("╰\(horizontal)╯", as: "36"))
+    }
+
+    private static func printMenuItem(_ number: Int, _ name: String, _ detail: String) {
+        let numberText = String(format: "%02d", number)
+        let paddedName = name.padding(toLength: 23, withPad: " ", startingAt: 0)
+        print("  \(styled(numberText, as: "1;36"))  \(styled(paddedName, as: "1")) \(detail)")
+    }
+
+    private static func printMenu() {
+        print("\n  \(styled("CRYPTOGRAPHY", as: "1;36"))")
+        printMenuItem(1, "CryptVault SCE1", "Sealed envelopes")
+        printMenuItem(2, "Ascon-AEAD128", "Authenticated encryption")
+        printMenuItem(3, "SHA-256 / HMAC / HKDF", "Hashing and key derivation")
+
+        print("\n  \(styled("CLASSICAL CIPHERS", as: "1;36"))")
+        printMenuItem(4, "Caesar Cipher", "Alphabet shift")
+        printMenuItem(5, "Vigenère Cipher", "Keyword substitution")
+        printMenuItem(6, "XOR Cipher", "Repeating key")
+
+        print("\n  \(styled("COMPRESSION", as: "1;36"))")
+        printMenuItem(7, "Huffman Coding", "Prefix codes")
+        printMenuItem(8, "LZW Compression", "Dictionary codes")
+        print("\n  \(styled("00", as: "1;36"))  Exit")
+    }
+
     private static func runInteractiveLoop() {
-        print("=======================================================")
-        print("  🔒 Welcome to SwiftCryptEngine v\(SwiftCryptEngine.version) 🗜️")
-        print("=======================================================")
+        printWelcome()
 
         while true {
-            print("\nSelect an engine module to demonstrate:")
-            print("  1. CryptVault SCE1        (256-Bit Key-Committing Duplex AEAD)")
-            print("  2. Ascon-AEAD128          (NIST SP 800-232 MonkeyDuplex Sponge)")
-            print("  3. SHA-256 / HMAC / HKDF  (Hashing & Key Derivation)")
-            print("  4. Caesar Cipher          (Classical Substitution)")
-            print("  5. Vigenère Cipher        (Classical Polyalphabetic)")
-            print("  6. XOR Cipher             (Classical Bitwise Stream)")
-            print("  7. Huffman Coding         (Lossless Prefix-Tree Compression)")
-            print("  8. LZW Compression        (Lossless Dictionary Compression)")
-            print("  0. Exit")
+            printMenu()
 
-            guard let rawChoice = prompt("\n> ") else {
+            guard let rawChoice = prompt("\n  Choose a module [0-8] > ") else {
                 print("\nEnd of input detected. Exiting SwiftCryptEngine.")
                 break
             }
@@ -109,35 +191,58 @@ struct SwiftCryptEngineCLI {
 
             switch option {
             case 1:
-                let passphraseInput = prompt("Enter passphrase (leave blank to auto-generate a 256-bit SymmetricKey): ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let aadInput = prompt("Enter Associated Data / AAD context [default: session:v3]: ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard let passphraseInput = promptSecret("Enter passphrase (leave blank to auto-generate a 256-bit SymmetricKey): "),
+                      let aadInput = promptTrimmed("Enter Associated Data / AAD context [default: session:v3]: ") else {
+                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
+                    return
+                }
                 let aad = aadInput.isEmpty ? "session:v3" : aadInput
                 demoCryptVault(text: text, passphrase: passphraseInput.isEmpty ? nil : passphraseInput, aad: aad)
             case 2:
-                let aadInput = prompt("Enter Associated Data / AAD [default: header:sp800-232]: ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard let aadInput = promptTrimmed("Enter Associated Data / AAD [default: header:sp800-232]: ") else {
+                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
+                    return
+                }
                 let aad = aadInput.isEmpty ? "header:sp800-232" : aadInput
                 demoAsconAEAD(text: text, aad: aad)
             case 3:
-                let hmacKeyInput = prompt("Enter secret key for HMAC & HKDF [default: SWIFT-KEY]: ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard let hmacKeyInput = promptSecret("Enter secret key for HMAC & HKDF [default: SWIFT-KEY]: ") else {
+                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
+                    return
+                }
                 let hmacKey = hmacKeyInput.isEmpty ? "SWIFT-KEY" : hmacKeyInput
                 demoSHA256AndKDF(text: text, secretKey: hmacKey)
             case 4:
-                let shiftInput = prompt("Enter integer shift [default: 3]: ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let shift = Int(shiftInput) ?? 3
+                guard let shiftInput = promptTrimmed("Enter integer shift [default: 3]: ") else {
+                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
+                    return
+                }
+                let shift: Int
+                if shiftInput.isEmpty {
+                    shift = 3
+                } else if let parsedShift = Int(shiftInput) {
+                    shift = parsedShift
+                } else {
+                    print("Invalid shift. Please enter an integer.")
+                    continue
+                }
                 demoCaesar(text: text, shift: shift)
             case 5:
-                let keywordInput = prompt("Enter alphabetic keyword [default: SWIFT]: ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard let keywordInput = promptTrimmed("Enter alphabetic keyword [default: SWIFT]: ") else {
+                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
+                    return
+                }
                 let keyword = keywordInput.isEmpty ? "SWIFT" : keywordInput
+                guard keyword.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else {
+                    print("Invalid keyword. Use only ASCII letters (A-Z).")
+                    continue
+                }
                 demoVigenere(text: text, keyword: keyword)
             case 6:
-                let keyInput = prompt("Enter secret key [default: SECRET]: ")?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                guard let keyInput = promptSecret("Enter secret key [default: SECRET]: ") else {
+                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
+                    return
+                }
                 let key = keyInput.isEmpty ? "SECRET" : keyInput
                 demoXOR(text: text, key: key)
             case 7:
@@ -150,28 +255,33 @@ struct SwiftCryptEngineCLI {
         }
     }
 
-    private static func runAutomatedDemo() {
+    private static func runAutomatedDemo() -> Bool {
         print("=======================================================")
         print("  SwiftCryptEngine v\(SwiftCryptEngine.version) — Automated Showcase")
         print("=======================================================")
         let sample = "Swift 6.4 Duplex Sponge & Key-Committing Vault! 🔒"
-        demoCryptVault(text: sample, passphrase: nil, aad: "tenant:prod-vault")
-        demoAsconAEAD(text: sample, aad: "nist:sp800-232")
-        demoSHA256AndKDF(text: sample, secretKey: "MASTER-SECRET")
-        demoCaesar(text: sample, shift: 7)
-        demoVigenere(text: sample, keyword: "SWIFT")
-        demoXOR(text: sample, key: "SECRET-KEY")
-        demoHuffman(text: "the quick brown fox jumps over the lazy dog — the quick brown fox!")
-        demoLZW(text: "TOBEORNOTTOBEORTOBEORNOT — Merhaba Dünya 🔒")
+        let results = [
+            demoCryptVault(text: sample, passphrase: nil, aad: "tenant:prod-vault"),
+            demoAsconAEAD(text: sample, aad: "nist:sp800-232"),
+            demoSHA256AndKDF(text: sample, secretKey: "MASTER-SECRET"),
+            demoCaesar(text: sample, shift: 7),
+            demoVigenere(text: sample, keyword: "SWIFT"),
+            demoXOR(text: sample, key: "SECRET-KEY"),
+            demoHuffman(text: "the quick brown fox jumps over the lazy dog — the quick brown fox!"),
+            demoLZW(text: "TOBEORNOTTOBEORTOBEORNOT — Merhaba Dünya 🔒"),
+        ]
+        return results.allSatisfy { $0 }
     }
 
     // MARK: - Modern AEAD & KDF Demonstrations
 
-    private static func demoCryptVault(text: String, passphrase: String?, aad: String) {
+    @discardableResult
+    private static func demoCryptVault(text: String, passphrase: String?, aad: String) -> Bool {
         print("\n--- CryptVault (SCE1 256-Bit Key-Committing Envelope) ---")
         print("Plaintext       : \(text)")
         print("Associated Data : \(aad)")
 
+        var verified = false
         do {
             if let passphrase {
                 print("Key Mode        : Passphrase (PBKDF2-HMAC-SHA256 -> HKDF-SHA256 -> Ascon-AEAD128)")
@@ -189,6 +299,7 @@ struct SwiftCryptEngineCLI {
                 print("SCE1 Envelope   : \(envelopeB64)")
                 print("Opened          : \(opened)")
                 print("Verification    : \(opened == text ? "✓ IND-CCA2 & CMT-4 Verified" : "✗ Mismatch")")
+                verified = opened == text
             } else {
                 let masterKey = SymmetricKey(size: .bits256)
                 print("Key Mode        : \(masterKey) -> HKDF Subkey + CMT-4 -> Ascon-AEAD128")
@@ -205,20 +316,24 @@ struct SwiftCryptEngineCLI {
                 print("Tamper Guard    : \(tamperBlocked ? "✓ Context/AAD tampering rejected in constant time" : "✗ Failed")")
                 print("Opened          : \(opened)")
                 print("Verification    : \(opened == text ? "✓ IND-CCA2 & CMT-4 Verified" : "✗ Mismatch")")
+                verified = envelopeA != envelopeB && tamperBlocked && opened == text
             }
         } catch {
             print("CryptVault Error: \(error)")
         }
         print("---------------------------------------------------------")
+        return verified
     }
 
-    private static func demoAsconAEAD(text: String, aad: String) {
+    @discardableResult
+    private static func demoAsconAEAD(text: String, aad: String) -> Bool {
         print("\n--- Ascon-AEAD128 (NIST SP 800-232 MonkeyDuplex Sponge) ---")
         let key = SymmetricKey(size: .bits128)
         print("Plaintext       : \(text)")
         print("Associated Data : \(aad)")
         print("Key             : \(key)")
 
+        var verified = false
         do {
             let box = try key.withUnsafeBytes { keyBytes in
                 try AsconAEAD.seal(
@@ -237,16 +352,19 @@ struct SwiftCryptEngineCLI {
             print("Auth Tag        : \(Data(box.tag).base64EncodedString())")
             print("Decrypted       : \(openedText)")
             print("Verification    : \(openedText == text ? "✓ Single-pass Duplex AEAD verified" : "✗ Mismatch")")
+            verified = openedText == text
         } catch {
             print("AsconAEAD Error : \(error)")
         }
         print("-----------------------------------------------------------")
+        return verified
     }
 
-    private static func demoSHA256AndKDF(text: String, secretKey: String) {
+    @discardableResult
+    private static func demoSHA256AndKDF(text: String, secretKey: String) -> Bool {
         print("\n--- SHA-256, HMAC-SHA256 & HKDF-SHA256 ---")
         print("Input Message   : \(text)")
-        print("Secret Key      : \(secretKey)")
+        print("Secret Key      : <redacted>")
         let digest = SHA256.hashHex(text)
         let mac = SHA256.hmac(message: text, key: secretKey)
         let derivedSubkey = (try? HKDF.deriveKey(
@@ -254,17 +372,19 @@ struct SwiftCryptEngineCLI {
             salt: Array(text.utf8),
             info: Array("SwiftCryptEngine.Demo".utf8),
             outputByteCount: 32
-        )).map { Data($0).base64EncodedString() } ?? "<error>"
+        )).map { Data($0).base64EncodedString() }
 
         print("SHA-256 (Hex)   : \(digest)")
         print("HMAC-SHA256     : \(mac)")
-        print("HKDF-256 (B64)  : \(derivedSubkey)")
+        print("HKDF-256 (B64)  : \(derivedSubkey ?? "<error>")")
         print("------------------------------------------")
+        return derivedSubkey != nil
     }
 
     // MARK: - Classical Cipher & Compression Demonstrations
 
-    private static func demoCaesar(text: String, shift: Int) {
+    @discardableResult
+    private static func demoCaesar(text: String, shift: Int) -> Bool {
         print("\n--- Caesar Cipher ---")
         print("Original Text : \(text)")
         print("Shift Value   : \(shift)")
@@ -274,24 +394,28 @@ struct SwiftCryptEngineCLI {
         print("Decrypted     : \(decrypted)")
         print("Verification  : \(decrypted == text ? "✓ Lossless round-trip" : "✗ Mismatch")")
         print("---------------------")
+        return decrypted == text
     }
 
-    private static func demoVigenere(text: String, keyword: String) {
+    @discardableResult
+    private static func demoVigenere(text: String, keyword: String) -> Bool {
         print("\n--- Vigenère Cipher ---")
         print("Original Text : \(text)")
-        print("Keyword       : \(keyword)")
+        print("Keyword       : <redacted>")
         let encrypted = VigenereCipher.encrypt(text, keyword: keyword)
         let decrypted = VigenereCipher.decrypt(encrypted, keyword: keyword)
         print("Encrypted     : \(encrypted)")
         print("Decrypted     : \(decrypted)")
         print("Verification  : \(decrypted == text ? "✓ Lossless round-trip" : "✗ Mismatch")")
         print("-----------------------")
+        return decrypted == text
     }
 
-    private static func demoXOR(text: String, key: String) {
+    @discardableResult
+    private static func demoXOR(text: String, key: String) -> Bool {
         print("\n--- XOR Cipher ---")
         print("Original Text      : \(text)")
-        print("Secret Key         : \(key)")
+        print("Secret Key         : <redacted>")
         let base64Cipher = XORCipher.encryptToBase64(text, key: key)
         let hexCipher = XORCipher.encryptToHex(text, key: key)
         let decrypted = XORCipher.decryptFromBase64(base64Cipher, key: key)
@@ -300,9 +424,11 @@ struct SwiftCryptEngineCLI {
         print("Decrypted          : \(decrypted ?? "<decryption failed>")")
         print("Verification       : \(decrypted == text ? "✓ Lossless round-trip" : "✗ Mismatch")")
         print("------------------")
+        return decrypted == text
     }
 
-    private static func demoHuffman(text: String) {
+    @discardableResult
+    private static func demoHuffman(text: String) -> Bool {
         print("\n--- Huffman Coding ---")
         let huffman = HuffmanCoding()
         huffman.buildTree(from: text)
@@ -322,9 +448,11 @@ struct SwiftCryptEngineCLI {
         let verified = (decompressed == text) && (archiveDecoded == text)
         print("Verification        : \(verified ? "✓ Lossless bitstream & binary archive round-trip" : "✗ Mismatch")")
         print("----------------------")
+        return verified
     }
 
-    private static func demoLZW(text: String) {
+    @discardableResult
+    private static func demoLZW(text: String) -> Bool {
         print("\n--- LZW Compression ---")
         let compressed = LZW.compress(text)
         let decompressed = LZW.decompress(compressed)
@@ -337,5 +465,6 @@ struct SwiftCryptEngineCLI {
         print("Decompressed        : \(decompressed ?? "<decompression failed>")")
         print("Verification        : \(decompressed == text ? "✓ Lossless UTF-8 round-trip" : "✗ Mismatch")")
         print("-----------------------")
+        return decompressed == text
     }
 }

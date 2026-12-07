@@ -39,3 +39,8 @@ jobs:
 
       - name: Run CLI automated showcase
         run: swift run swift-crypt --demo
+
+      - name: Test CLI input handling
+        run: |
+          swift build --build-system native
+          python3 Tests/CLISmoke.py "$(swift build --build-system native --show-bin-path)/swift-crypt"

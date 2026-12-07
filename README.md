@@ -118,6 +118,8 @@ swift run swift-crypt --demo
 swift run swift-crypt --help
 ```
 
+The interactive CLI opens with a grouped module menu. It adds color when the terminal supports it; set `NO_COLOR=1` to keep the same layout without ANSI colors.
+
 ### 2. Modern Authenticated Encryption (`CryptVault` & `AsconAEAD`)
 
 ```swift
@@ -137,6 +139,7 @@ let restoredText = try CryptVault.openFromBase64(
 )
 
 // B. Passphrase-Protected Vault (PBKDF2-HMAC-SHA256 -> HKDF -> Ascon-AEAD128)
+// Demo passphrase only; obtain a strong passphrase from the user in an application.
 let backupEnvelope = try CryptVault.sealToBase64(
     "Sovereign recovery seed phrase",
     passphrase: "correct-horse-battery-staple",
@@ -162,6 +165,49 @@ let decryptedTelemetry = try AsconAEAD.open(
     associatedData: Array("sensor:node-07".utf8)
 )
 ```
+
+#### Choosing a cryptographic API
+
+| Use case | API | What to keep in mind |
+| :--- | :--- | :--- |
+| Encrypt application records tied to a tenant or record ID | `CryptVault` with a 256-bit `SymmetricKey` | Put the tenant and record ID in associated data. Keep the master key in a trusted key store, separate from the encrypted record. |
+| Protect a user-exported backup with a passphrase | `CryptVault` passphrase mode | Obtain a strong passphrase from the user and retain the complete envelope. Opening it requires the same passphrase and associated data. |
+| Exchange encrypted packets with an Ascon-compatible device | `AsconAEAD` | Use a shared 16-byte key and transmit `SealedBox.combined`. The high-level `seal` API generates a nonce; never reuse a nonce with the same key. |
+| Verify a message without encrypting it | `SHA256.hmac` | HMAC provides authenticity when both parties share a secret key. A plain SHA-256 digest does not authenticate its sender. |
+
+**Example: encrypt a tenant-scoped invoice.** The invoice ID and tenant are authenticated as context, so an envelope cannot be moved to a different record and opened with that record's context.
+
+```swift
+import Foundation
+import SwiftCryptEngine
+
+struct Invoice: Codable, Equatable {
+    let id: String
+    let amountCents: Int
+}
+
+// Demo setup: provision this key once and keep it in a trusted key store.
+let masterKey = SymmetricKey(size: .bits256)
+let invoice = Invoice(id: "inv-1042", amountCents: 2_500)
+let context = "tenant:acme|invoice:\(invoice.id)"
+
+let envelope = try CryptVault.seal(
+    plaintext: JSONEncoder().encode(invoice),
+    using: masterKey,
+    associatedData: context.utf8
+)
+// Store the envelope with the invoice; keep the master key separately.
+
+let openedBytes = try CryptVault.open(
+    envelope: envelope,
+    using: masterKey,
+    associatedData: context.utf8
+)
+let openedInvoice = try JSONDecoder().decode(Invoice.self, from: Data(openedBytes))
+precondition(openedInvoice == invoice)
+```
+
+Associated data is authenticated but **not encrypted**; use identifiers and context there, not secrets. Keep the same context when opening an envelope. These APIs process a complete value in memory, so use a streaming design for large files.
 
 ### 3. Hashing, Key Derivation & Lossless Compression
 
