@@ -255,6 +255,7 @@ Verified test vectors include:
 ```text
 SwiftCryptEngine/
 ├── Package.swift                                      # Swift 6.4 manifest (library + CLI + tests)
+├── SECURITY.md                                       # Vulnerability reporting and security scope
 ├── docs/
 │   └── CRYPTOGRAPHIC_RESEARCH.md                      # Research paper: SHA-256 vs. Ascon Duplex Sponge & CryptVault
 ├── Sources/
@@ -282,6 +283,9 @@ SwiftCryptEngine/
 
 ## Security Guidance
 
+See the [Security Policy](SECURITY.md) for private vulnerability reporting and
+the security properties expected of this package.
+
 * **Use `CryptVault` or `AsconAEAD` for Encryption:** Always prefer [`CryptVault`](Sources/SwiftCryptEngine/CryptVault.swift) (for 256-bit keys, passphrases, and CMT-4 key commitment) or [`AsconAEAD`](Sources/SwiftCryptEngine/AsconAEAD.swift) (for direct 128-bit NIST SP 800-232 interoperability). Never use classical educational ciphers (`CaesarCipher`, `VigenereCipher`, `XORCipher`) to protect sensitive data.
 * **Compression Side Channels:** Do not compress payloads combining secret tokens and untrusted attacker-controlled strings prior to encryption (`CRIME`/`BREACH` length-oracle risk); see [`docs/CRYPTOGRAPHIC_RESEARCH.md`](docs/CRYPTOGRAPHIC_RESEARCH.md) §4.
 
@@ -289,7 +293,7 @@ SwiftCryptEngine/
 
 ## Contributing
 
-Contributions, security audits, bug reports, and feature proposals are welcome! Feel free to open an issue or pull request on the [GitHub Issues page](https://github.com/ChiefVenzox/SwiftCryptEngine/issues).
+Contributions, security audits, bug reports, and feature proposals are welcome! Open an issue or pull request on the [GitHub Issues page](https://github.com/ChiefVenzox/SwiftCryptEngine/issues) for non-sensitive topics. For a potential vulnerability, follow the [Security Policy](SECURITY.md) and keep technical details private.
 
 ## License
 
