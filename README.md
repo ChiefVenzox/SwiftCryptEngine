@@ -114,11 +114,35 @@ swift run
 # Run an automated showcase of CryptVault, Ascon-AEAD128, SHA-256/HKDF, Ciphers & Compression
 swift run swift-crypt --demo
 
+# Open the experimental encryption lab
+swift run swift-crypt --lab
+
 # Display help and version
 swift run swift-crypt --help
 ```
 
 The interactive CLI opens with a grouped module menu. It adds color when the terminal supports it; set `NO_COLOR=1` to keep the same layout without ANSI colors.
+
+### Experimental `--lab` encryption
+
+`--lab` composes one to three reversible byte transforms (`reverse`, `rotate1`,
+`swap-nibbles`, `xor-a5`) and encrypts the result with **Ascon-AEAD128**. The
+`SCL1` Base64 envelope stores the recipe and a fresh nonce; both the recipe
+and the supplied associated data are authenticated. Decryption needs the
+same 128-bit key and associated data. This path does not call SHA-256, HMAC,
+HKDF, PBKDF2, or `CryptVault`.
+
+On macOS 26 or newer, if Apple Foundation Models is available, the local
+model proposes a recipe from a short, non-secret description. The response
+must match the small allowed vocabulary. The model never receives plaintext,
+keys, or associated data. Other systems, or an unavailable/invalid model,
+can enter a recipe manually. A generated key is shown once for later
+decryption; store it privately.
+
+This is a research sandbox, **not a new validated cipher or a security
+replacement for SHA-256**. The transforms themselves add no cryptographic
+strength; authenticated encryption comes from Ascon-AEAD128. `SCL1` is
+separate from the production `SCE1` envelope and its key derivation.
 
 ### 2. Modern Authenticated Encryption (`CryptVault` & `AsconAEAD`)
 

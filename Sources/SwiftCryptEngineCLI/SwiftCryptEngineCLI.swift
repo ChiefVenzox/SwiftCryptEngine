@@ -1,6 +1,10 @@
 import Foundation
 import SwiftCryptEngine
 
+#if canImport(FoundationModels) && os(macOS)
+import FoundationModels
+#endif
+
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -13,7 +17,7 @@ import CRT
 
 @main
 struct SwiftCryptEngineCLI {
-    static func main() {
+    static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
         if let flag = arguments.first {
             guard arguments.count == 1 else {
@@ -31,6 +35,9 @@ struct SwiftCryptEngineCLI {
                     FileHandle.standardError.write(Data("Demo verification failed.\n".utf8))
                     exit(1)
                 }
+                return
+            case "--lab":
+                await runLab()
                 return
             default:
                 usageError("Unknown option: \(flag)")
@@ -88,11 +95,128 @@ struct SwiftCryptEngineCLI {
         USAGE:
           swift-crypt          Launch the interactive CLI sandbox
           swift-crypt --demo   Run an automated showcase of all algorithms
+          swift-crypt --lab    Try authenticated experimental cipher recipes
           swift-crypt --help   Show this help message
           swift-crypt --version  Print package version
 
         From this checkout, use: swift run swift-crypt [option]
         """)
+    }
+
+    // MARK: - Experimental lab (separate from the SCE1 production format)
+
+    private static func runLab() async {
+        print("Experimental SCL1 lab — Ascon-AEAD128 with reversible recipe steps.")
+        print("Recipes add no proven security. Foundation Models chooses steps only; never enter secrets into its prompt.")
+        while true {
+            guard let choice = promptTrimmed("\n1. Encrypt  2. Decrypt  0. Exit\n> ") else { return }
+            switch choice {
+            case "0": return
+            case "1": await runLabSeal()
+            case "2": runLabOpen()
+            default: print("Choose 0, 1, or 2.")
+            }
+        }
+    }
+
+    private static func runLabSeal() async {
+        guard let plaintext = prompt("Plaintext: "),
+              let context = prompt("Associated data / context (optional): "),
+              let source = promptTrimmed("Recipe source [model/manual] (default: model): ") else { return }
+
+        let recipe: LabRecipe
+        if source.isEmpty || source == "model" {
+            guard let idea = prompt("Describe the variation (no plaintext or keys): ") else { return }
+            if let generated = await modelRecipe(idea: idea) {
+                recipe = generated
+                print("Model recipe: \(recipe)")
+            } else {
+                print("Foundation Models is unavailable or returned an invalid recipe. Enter a manual recipe.")
+                guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5): "),
+                      let parsed = try? LabRecipe(specification: manual) else {
+                    print("Invalid recipe.")
+                    return
+                }
+                recipe = parsed
+            }
+        } else if source == "manual" {
+            guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5): "),
+                  let parsed = try? LabRecipe(specification: manual) else {
+                print("Invalid recipe.")
+                return
+            }
+            recipe = parsed
+        } else {
+            print("Choose model or manual.")
+            return
+        }
+
+        guard let keyInput = promptSecret("128-bit key as 32 hex characters (blank = generate): ") else { return }
+        do {
+            let key = try labKey(hex: keyInput, allowGeneration: true)
+            let envelope = try LabCipher.seal(
+                plaintext: plaintext.utf8,
+                key: key.withUnsafeBytes { $0 },
+                recipe: recipe,
+                associatedData: context.utf8
+            )
+            print("Recipe: \(recipe)")
+            print("SCL1 envelope (Base64): \(Data(envelope).base64EncodedString())")
+            if keyInput.isEmpty {
+                print("Generated key (save privately): \(key.exportHex())")
+            }
+        } catch {
+            print("Lab encryption failed: \(error)")
+        }
+    }
+
+    private static func runLabOpen() {
+        guard let encoded = prompt("SCL1 envelope (Base64): "),
+              let keyInput = promptSecret("128-bit key as 32 hex characters: "),
+              let context = prompt("Associated data / context: ") else { return }
+        guard let envelope = Data(base64Encoded: encoded) else {
+            print("Invalid Base64 envelope.")
+            return
+        }
+        do {
+            let key = try labKey(hex: keyInput, allowGeneration: false)
+            let opened = try LabCipher.open(
+                envelope: envelope, key: key.withUnsafeBytes { $0 }, associatedData: context.utf8
+            )
+            guard let plaintext = String(bytes: opened.plaintext, encoding: .utf8) else {
+                print("Authenticated payload is not UTF-8 text.")
+                return
+            }
+            print("Authenticated recipe: \(opened.recipe)")
+            print("Plaintext: \(plaintext)")
+        } catch {
+            print("Lab decryption failed: \(error)")
+        }
+    }
+
+    private static func labKey(hex: String, allowGeneration: Bool) throws -> SymmetricKey {
+        if hex.isEmpty && allowGeneration { return SymmetricKey(size: .bits128) }
+        let key = try SymmetricKey(hex: hex)
+        guard key.byteCount == AsconAEAD.keyByteCount else {
+            throw SwiftCryptError.invalidKeyLength(expected: AsconAEAD.keyByteCount, actual: key.byteCount)
+        }
+        return key
+    }
+
+    private static func modelRecipe(idea: String) async -> LabRecipe? {
+        #if canImport(FoundationModels) && os(macOS)
+        if #available(macOS 26.0, *) {
+            guard case .available = SystemLanguageModel.default.availability else { return nil }
+            let session = LanguageModelSession(instructions: """
+                Design an experimental reversible byte transformation recipe. Reply with ONLY one
+                comma-separated list of 1 to 3 DISTINCT names from: reverse, rotate1,
+                swap-nibbles, xor-a5. Do not include prose, code, or cryptographic claims.
+                """)
+            guard let response = try? await session.respond(to: idea) else { return nil }
+            return try? LabRecipe(specification: response.content)
+        }
+        #endif
+        return nil
     }
 
     private static let usesColor: Bool = {

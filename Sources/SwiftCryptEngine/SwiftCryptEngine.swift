@@ -30,10 +30,12 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
     case invalidKeyDerivationParameters
     /// AEAD authentication tag or CMT-4 key commitment verification failed; no plaintext is released.
     case authenticationFailed
-    /// Sealed vault envelope header or structure is truncated, corrupted, or uses an incompatible mode.
+    /// An encrypted envelope header or structure is truncated, corrupted, or uses an incompatible mode.
     case malformedEnvelope
     /// Sealed vault envelope specifies an unsupported wire-format version.
     case unsupportedEnvelopeVersion(UInt8)
+    /// A lab recipe contains an unknown, repeated, or excessive transform.
+    case invalidLabRecipe
 
     public var description: String {
         switch self {
@@ -60,9 +62,11 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
         case .authenticationFailed:
             return "Authentication failed: ciphertext, associated data, or key commitment is invalid."
         case .malformedEnvelope:
-            return "The encrypted CryptVault envelope is malformed, truncated, or mode-mismatched."
+            return "The encrypted envelope is malformed, truncated, or mode-mismatched."
         case .unsupportedEnvelopeVersion(let version):
             return "Unsupported CryptVault envelope wire version: \(version)."
+        case .invalidLabRecipe:
+            return "Invalid lab recipe: choose one to three distinct supported transforms."
         }
     }
 }
