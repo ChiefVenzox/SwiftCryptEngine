@@ -78,16 +78,23 @@ public struct LZW: Sendable {
     }
 
     /// Decompresses an array of LZW integer codes into raw bytes, throwing a typed `SwiftCryptError` if corrupted.
-    public static func decompressBytesThrowing(_ compressed: [Int]) throws(SwiftCryptError) -> [UInt8] {
+    public static func decompressBytesThrowing(
+        _ compressed: [Int],
+        maxOutputByteCount: Int = Int.max
+    ) throws(SwiftCryptError) -> [UInt8] {
+        guard maxOutputByteCount >= 0 else { throw .corruptedCompressedData }
         guard let firstCode = compressed.first else { return [] }
 
         var dictionary = initialDecodeDictionary()
         guard var previousEntry = dictionary[firstCode] else {
             throw .corruptedCompressedData
         }
+        guard previousEntry.count <= maxOutputByteCount else { throw .corruptedCompressedData }
 
         var outputBytes = previousEntry
-        outputBytes.reserveCapacity(compressed.count * 2)
+        if compressed.count <= Int.max / 2 {
+            outputBytes.reserveCapacity(min(maxOutputByteCount, compressed.count * 2))
+        }
 
         var nextCode = 256
         for code in compressed.dropFirst() {
@@ -103,6 +110,9 @@ public struct LZW: Sendable {
                 throw .corruptedCompressedData
             }
 
+            guard entry.count <= maxOutputByteCount - outputBytes.count else {
+                throw .corruptedCompressedData
+            }
             outputBytes.append(contentsOf: entry)
 
             if let firstEntryByte = entry.first {

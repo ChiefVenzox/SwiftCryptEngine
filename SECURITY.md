@@ -68,6 +68,9 @@ bugs with separate security impact remain in scope.
 Compression is not an encryption or authentication mechanism. Compressing
 secrets together with attacker-controlled text before encryption can expose
 information through output length; callers must avoid that pattern. The
+optional `SCE1` and `SCL2` pre-encryption compression paths are disabled by
+default and cap decompressed payloads at 1 MiB. Their ciphertext lengths are
+still observable. The standalone
 decompression APIs do not offer a universal decoded-size limit, so applications
 handling untrusted compressed data need resource limits at their own boundary.
 Associated data is authenticated but not encrypted. The encryption APIs process

@@ -1,10 +1,12 @@
 import Foundation
 
-/// High-assurance, misuse-resistant **256-bit Key-Committing Authenticated Encryption System (`SCE1`)**
+/// Experimental, not independently audited **256-bit Key-Committing Authenticated Encryption System (`SCE1`)**
 /// synthesizing `SHA256`-based key derivation (`PBKDF2-HMAC-SHA256` + `HKDF-SHA256`) with
 /// `AsconAEAD` (`NIST SP 800-232` 320-bit MonkeyDuplex Sponge).
 ///
-/// ### Security Guarantees
+/// Optional Huffman/LZW compression is disabled by default and can expose information through ciphertext length.
+///
+/// ### Design Goals
 /// - **256-Bit Master Key Space:** Preserves $2^{256}$ classical ($2^{128}$ Grover quantum) brute-force resistance
 ///   while deriving a fresh 128-bit per-message `Ascon-AEAD128` subkey via `HKDF-SHA256`.
 /// - **Per-Envelope Key Isolation:** Unique 128-bit CSPRNG `salt` and 128-bit CSPRNG `nonce` ensure every
@@ -17,8 +19,10 @@ public struct CryptVault: Sendable {
 
     /// 4-byte ASCII magic header `"SCE1"` (`0x53, 0x43, 0x45, 0x31`).
     public static let magicBytes: [UInt8] = [0x53, 0x43, 0x45, 0x31]
-    /// Current binary wire format version (`1`).
+    /// Wire version for uncompressed envelopes (`1`), retained as the default.
     public static let currentVersion: UInt8 = 0x01
+    /// Wire version for envelopes with authenticated compression metadata.
+    public static let compressedVersion: UInt8 = 0x02
     /// Upper bound on PBKDF2 iteration count accepted during envelope parsing to prevent CPU DoS attacks.
     public static let maxAllowedIterations: Int = 5_000_000
 
@@ -36,7 +40,8 @@ public struct CryptVault: Sendable {
     public static func seal(
         plaintext: some Collection<UInt8>,
         using key: SymmetricKey,
-        associatedData: some Collection<UInt8> = []
+        associatedData: some Collection<UInt8> = [],
+        compression: CompressionMode = .none
     ) throws(SwiftCryptError) -> [UInt8] {
         guard key.byteCount == SymmetricKey.Size.bits256.byteCount else {
             throw .invalidKeyLength(expected: SymmetricKey.Size.bits256.byteCount, actual: key.byteCount)
@@ -52,7 +57,8 @@ public struct CryptVault: Sendable {
             iterations: 0,
             salt: salt,
             nonce: nonce,
-            associatedData: Array(associatedData)
+            associatedData: Array(associatedData),
+            compression: compression
         )
     }
 
@@ -82,12 +88,14 @@ public struct CryptVault: Sendable {
     public static func sealToBase64(
         _ text: String,
         using key: SymmetricKey,
-        associatedData: String = ""
+        associatedData: String = "",
+        compression: CompressionMode = .none
     ) throws(SwiftCryptError) -> String {
         let envelope = try seal(
             plaintext: text.utf8,
             using: key,
-            associatedData: associatedData.utf8
+            associatedData: associatedData.utf8,
+            compression: compression
         )
         return Data(envelope).base64EncodedString()
     }
@@ -119,7 +127,8 @@ public struct CryptVault: Sendable {
         plaintext: some Collection<UInt8>,
         passphrase: String,
         associatedData: some Collection<UInt8> = [],
-        iterations: Int = PBKDF2.defaultIterations
+        iterations: Int = PBKDF2.defaultIterations,
+        compression: CompressionMode = .none
     ) throws(SwiftCryptError) -> [UInt8] {
         guard iterations >= 1, iterations <= maxAllowedIterations else {
             throw .invalidKeyDerivationParameters
@@ -143,7 +152,8 @@ public struct CryptVault: Sendable {
             iterations: UInt32(iterations),
             salt: salt,
             nonce: nonce,
-            associatedData: Array(associatedData)
+            associatedData: Array(associatedData),
+            compression: compression
         )
     }
 
@@ -179,13 +189,15 @@ public struct CryptVault: Sendable {
         _ text: String,
         passphrase: String,
         associatedData: String = "",
-        iterations: Int = PBKDF2.defaultIterations
+        iterations: Int = PBKDF2.defaultIterations,
+        compression: CompressionMode = .none
     ) throws(SwiftCryptError) -> String {
         let envelope = try seal(
             plaintext: text.utf8,
             passphrase: passphrase,
             associatedData: associatedData.utf8,
-            iterations: iterations
+            iterations: iterations,
+            compression: compression
         )
         return Data(envelope).base64EncodedString()
     }
@@ -214,6 +226,7 @@ public struct CryptVault: Sendable {
 
     private struct ParsedEnvelope {
         let header: [UInt8]
+        let compression: CompressionMode
         let iterations: UInt32
         let salt: [UInt8]
         let nonce: [UInt8]
@@ -252,8 +265,10 @@ public struct CryptVault: Sendable {
         iterations: UInt32,
         salt: [UInt8],
         nonce: [UInt8],
-        associatedData: [UInt8]
+        associatedData: [UInt8],
+        compression: CompressionMode
     ) throws(SwiftCryptError) -> [UInt8] {
+        let payload = try PreEncryptionCompression.compress(plaintext, mode: compression)
         var (ephemeralKey, commitment) = try deriveSubkeyAndCommitment(
             masterKey: masterKey,
             salt: salt,
@@ -265,10 +280,11 @@ public struct CryptVault: Sendable {
         }
 
         var header: [UInt8] = []
-        header.reserveCapacity(headerByteCount)
+        header.reserveCapacity(headerByteCount + (compression == .none ? 0 : 1))
         header.append(contentsOf: magicBytes)
-        header.append(currentVersion)
+        header.append(compression == .none ? currentVersion : compressedVersion)
         header.append(modeFlag)
+        if compression != .none { header.append(compression.rawValue) }
         header.append(UInt8(truncatingIfNeeded: iterations >> 24))
         header.append(UInt8(truncatingIfNeeded: iterations >> 16))
         header.append(UInt8(truncatingIfNeeded: iterations >> 8))
@@ -279,7 +295,7 @@ public struct CryptVault: Sendable {
 
         let canonicalAAD = buildCanonicalAAD(header: header, callerAAD: associatedData)
         let (ciphertext, tag) = try AsconAEAD.encryptDetached(
-            plaintext: plaintext,
+            plaintext: payload,
             key: ephemeralKey,
             nonce: nonce,
             associatedData: canonicalAAD
@@ -312,22 +328,24 @@ public struct CryptVault: Sendable {
         let canonicalAAD = buildCanonicalAAD(header: parsed.header, callerAAD: associatedData)
 
         // Always execute AEAD decryption before checking commitmentMatches so failure latency is uniform.
+        let compressedPayload: [UInt8]
         do {
-            var plaintext = try AsconAEAD.decryptDetached(
+            compressedPayload = try AsconAEAD.decryptDetached(
                 ciphertext: parsed.ciphertext,
                 tag: parsed.tag,
                 key: ephemeralKey,
                 nonce: parsed.nonce,
                 associatedData: canonicalAAD
             )
-            guard commitmentMatches else {
-                ConstantTime.zeroize(&plaintext)
-                throw SwiftCryptError.authenticationFailed
-            }
-            return plaintext
         } catch {
             throw .authenticationFailed
         }
+        guard commitmentMatches else {
+            var toWipe = compressedPayload
+            ConstantTime.zeroize(&toWipe)
+            throw .authenticationFailed
+        }
+        return try PreEncryptionCompression.decompress(compressedPayload, mode: parsed.compression)
     }
 
     private static func parseEnvelope(
@@ -343,8 +361,13 @@ public struct CryptVault: Sendable {
         }
 
         let version = bytes[4]
-        guard version == currentVersion else {
+        guard version == currentVersion || version == compressedVersion else {
             throw .unsupportedEnvelopeVersion(version)
+        }
+        let hasCompression = version == compressedVersion
+        let actualHeaderByteCount = headerByteCount + (hasCompression ? 1 : 0)
+        guard bytes.count >= actualHeaderByteCount + AsconAEAD.tagByteCount else {
+            throw .malformedEnvelope
         }
 
         let mode = bytes[5]
@@ -352,22 +375,33 @@ public struct CryptVault: Sendable {
             throw .malformedEnvelope
         }
 
-        let iterations = (UInt32(bytes[6]) << 24)
-            | (UInt32(bytes[7]) << 16)
-            | (UInt32(bytes[8]) << 8)
-            | UInt32(bytes[9])
+        let compression: CompressionMode
+        if hasCompression {
+            guard let selected = CompressionMode(rawValue: bytes[6]), selected != .none else {
+                throw .malformedEnvelope
+            }
+            compression = selected
+        } else {
+            compression = .none
+        }
+        let offset = hasCompression ? 1 : 0
+        let iterations = (UInt32(bytes[6 + offset]) << 24)
+            | (UInt32(bytes[7 + offset]) << 16)
+            | (UInt32(bytes[8 + offset]) << 8)
+            | UInt32(bytes[9 + offset])
 
-        let header = Array(bytes[0..<headerByteCount])
-        let salt = Array(bytes[10..<26])
-        let nonce = Array(bytes[26..<42])
-        let commitment = Array(bytes[42..<58])
+        let header = Array(bytes[0..<actualHeaderByteCount])
+        let salt = Array(bytes[(10 + offset)..<(26 + offset)])
+        let nonce = Array(bytes[(26 + offset)..<(42 + offset)])
+        let commitment = Array(bytes[(42 + offset)..<(58 + offset)])
 
         let tagStart = bytes.count - AsconAEAD.tagByteCount
-        let ciphertext = Array(bytes[headerByteCount..<tagStart])
+        let ciphertext = Array(bytes[actualHeaderByteCount..<tagStart])
         let tag = Array(bytes[tagStart..<bytes.count])
 
         return ParsedEnvelope(
             header: header,
+            compression: compression,
             iterations: iterations,
             salt: salt,
             nonce: nonce,

@@ -106,8 +106,9 @@ struct SwiftCryptEngineCLI {
     // MARK: - Experimental lab (separate from the SCE1 production format)
 
     private static func runLab() async {
-        print("Experimental SCL1 lab — Ascon-AEAD128 with reversible recipe steps.")
+        print("Experimental SCL1/SCL2 lab — Ascon-AEAD128 with reversible recipe steps.")
         print("Recipes add no proven security. Foundation Models chooses steps only; never enter secrets into its prompt.")
+        print("Compression defaults to none. Lengths can reveal secrets when mixed with attacker-controlled text.")
         while true {
             guard let choice = promptTrimmed("\n1. Encrypt  2. Decrypt  0. Exit\n> ") else { return }
             switch choice {
@@ -151,6 +152,11 @@ struct SwiftCryptEngineCLI {
             return
         }
 
+        guard let compressionInput = promptTrimmed("Compression [none/huffman/lzw] (default: none): ") else { return }
+        guard let compression = parseCompression(compressionInput) else {
+            print("Invalid compression. Choose none, huffman, or lzw.")
+            return
+        }
         guard let keyInput = promptSecret("128-bit key as 32 hex characters (blank = generate): ") else { return }
         do {
             let key = try labKey(hex: keyInput, allowGeneration: true)
@@ -158,10 +164,13 @@ struct SwiftCryptEngineCLI {
                 plaintext: plaintext.utf8,
                 key: key.withUnsafeBytes { $0 },
                 recipe: recipe,
-                associatedData: context.utf8
+                associatedData: context.utf8,
+                compression: compression
             )
             print("Recipe: \(recipe)")
-            print("SCL1 envelope (Base64): \(Data(envelope).base64EncodedString())")
+            print("Compression: \(compression.name)")
+            let format = compression == .none ? "SCL1" : "SCL2"
+            print("\(format) envelope (Base64): \(Data(envelope).base64EncodedString())")
             if keyInput.isEmpty {
                 print("Generated key (save privately): \(key.exportHex())")
             }
@@ -171,7 +180,7 @@ struct SwiftCryptEngineCLI {
     }
 
     private static func runLabOpen() {
-        guard let encoded = prompt("SCL1 envelope (Base64): "),
+        guard let encoded = prompt("Lab envelope (Base64): "),
               let keyInput = promptSecret("128-bit key as 32 hex characters: "),
               let context = prompt("Associated data / context: ") else { return }
         guard let envelope = Data(base64Encoded: encoded) else {
@@ -180,7 +189,7 @@ struct SwiftCryptEngineCLI {
         }
         do {
             let key = try labKey(hex: keyInput, allowGeneration: false)
-            let opened = try LabCipher.open(
+            let opened = try LabCipher.openWithMetadata(
                 envelope: envelope, key: key.withUnsafeBytes { $0 }, associatedData: context.utf8
             )
             guard let plaintext = String(bytes: opened.plaintext, encoding: .utf8) else {
@@ -188,6 +197,7 @@ struct SwiftCryptEngineCLI {
                 return
             }
             print("Authenticated recipe: \(opened.recipe)")
+            print("Authenticated compression: \(opened.compression.name)")
             print("Plaintext: \(plaintext)")
         } catch {
             print("Lab decryption failed: \(error)")
@@ -201,6 +211,15 @@ struct SwiftCryptEngineCLI {
             throw SwiftCryptError.invalidKeyLength(expected: AsconAEAD.keyByteCount, actual: key.byteCount)
         }
         return key
+    }
+
+    private static func parseCompression(_ input: String) -> CompressionMode? {
+        switch input.lowercased() {
+        case "", "none": CompressionMode.none
+        case "huffman": .huffman
+        case "lzw": .lzw
+        default: nil
+        }
     }
 
     private static func modelRecipe(idea: String) async -> LabRecipe? {
@@ -316,12 +335,17 @@ struct SwiftCryptEngineCLI {
             switch option {
             case 1:
                 guard let passphraseInput = promptSecret("Enter passphrase (leave blank to auto-generate a 256-bit SymmetricKey): "),
-                      let aadInput = promptTrimmed("Enter Associated Data / AAD context [default: session:v3]: ") else {
+                      let aadInput = promptTrimmed("Enter Associated Data / AAD context [default: session:v3]: "),
+                      let compressionInput = promptTrimmed("Compression [none/huffman/lzw] (default: none): ") else {
                     print("\nEnd of input detected. Exiting SwiftCryptEngine.")
                     return
                 }
+                guard let compression = parseCompression(compressionInput) else {
+                    print("Invalid compression. Choose none, huffman, or lzw.")
+                    continue
+                }
                 let aad = aadInput.isEmpty ? "session:v3" : aadInput
-                demoCryptVault(text: text, passphrase: passphraseInput.isEmpty ? nil : passphraseInput, aad: aad)
+                demoCryptVault(text: text, passphrase: passphraseInput.isEmpty ? nil : passphraseInput, aad: aad, compression: compression)
             case 2:
                 guard let aadInput = promptTrimmed("Enter Associated Data / AAD [default: header:sp800-232]: ") else {
                     print("\nEnd of input detected. Exiting SwiftCryptEngine.")
@@ -400,10 +424,16 @@ struct SwiftCryptEngineCLI {
     // MARK: - Modern AEAD & KDF Demonstrations
 
     @discardableResult
-    private static func demoCryptVault(text: String, passphrase: String?, aad: String) -> Bool {
+    private static func demoCryptVault(
+        text: String,
+        passphrase: String?,
+        aad: String,
+        compression: CompressionMode = .none
+    ) -> Bool {
         print("\n--- CryptVault (SCE1 256-Bit Key-Committing Envelope) ---")
         print("Plaintext       : \(text)")
         print("Associated Data : \(aad)")
+        print("Compression     : \(compression.name)")
 
         var verified = false
         do {
@@ -413,7 +443,8 @@ struct SwiftCryptEngineCLI {
                     text,
                     passphrase: passphrase,
                     associatedData: aad,
-                    iterations: 25_000
+                    iterations: 25_000,
+                    compression: compression
                 )
                 let opened = try CryptVault.openFromBase64(
                     envelopeB64,
@@ -422,13 +453,13 @@ struct SwiftCryptEngineCLI {
                 )
                 print("SCE1 Envelope   : \(envelopeB64)")
                 print("Opened          : \(opened)")
-                print("Verification    : \(opened == text ? "✓ IND-CCA2 & CMT-4 Verified" : "✗ Mismatch")")
+                print("Verification    : \(opened == text ? "✓ Round-trip verified" : "✗ Mismatch")")
                 verified = opened == text
             } else {
                 let masterKey = SymmetricKey(size: .bits256)
                 print("Key Mode        : \(masterKey) -> HKDF Subkey + CMT-4 -> Ascon-AEAD128")
-                let envelopeA = try CryptVault.sealToBase64(text, using: masterKey, associatedData: aad)
-                let envelopeB = try CryptVault.sealToBase64(text, using: masterKey, associatedData: aad)
+                let envelopeA = try CryptVault.sealToBase64(text, using: masterKey, associatedData: aad, compression: compression)
+                let envelopeB = try CryptVault.sealToBase64(text, using: masterKey, associatedData: aad, compression: compression)
                 let opened = try CryptVault.openFromBase64(envelopeA, using: masterKey, associatedData: aad)
 
                 // Verify tamper rejection with wrong AAD
@@ -439,7 +470,7 @@ struct SwiftCryptEngineCLI {
                 print("Semantic Sec.   : \(envelopeA != envelopeB ? "✓ Distinct ciphertexts via fresh salt/nonce" : "✗ Deterministic")")
                 print("Tamper Guard    : \(tamperBlocked ? "✓ Context/AAD tampering rejected in constant time" : "✗ Failed")")
                 print("Opened          : \(opened)")
-                print("Verification    : \(opened == text ? "✓ IND-CCA2 & CMT-4 Verified" : "✗ Mismatch")")
+                print("Verification    : \(opened == text ? "✓ Round-trip verified" : "✗ Mismatch")")
                 verified = envelopeA != envelopeB && tamperBlocked && opened == text
             }
         } catch {

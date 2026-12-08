@@ -11,7 +11,7 @@
 | Area | Contents |
 | :--- | :--- |
 | [Library](#library) | Ascon-AEAD128, SHA-256/HMAC, HKDF, PBKDF2, key handling, Huffman, and LZW. |
-| [Experimental Lab](#experimental-lab) | `CryptVault`/`SCE1` and the `--lab`/`SCL1` recipe sandbox. `SCE1` is **experimental, not independently audited**. |
+| [Experimental Lab](#experimental-lab) | `CryptVault`/`SCE1` and the `--lab`/`SCL1`/`SCL2` recipe sandbox. `SCE1` is **experimental, not independently audited**. |
 | [Learning Demos](#learning-demos) | Classical ciphers and the interactive `swift-crypt` showcase. |
 
 The [cryptographic research notes](docs/CRYPTOGRAPHIC_RESEARCH.md) discuss the designs and implementation. They are not an independent security audit.
@@ -52,6 +52,8 @@ let subkey = try HKDF.deriveKey(
 - **[`HuffmanCoding` and `HuffmanArchive`](Sources/SwiftCryptEngine/HuffmanCoding.swift):** Canonical prefix coding and self-contained bit-packed archives.
 - **[`LZW`](Sources/SwiftCryptEngine/LZW.swift):** UTF-8 byte-level dictionary compression.
 
+Both codecs can also be selected explicitly before encryption in the Experimental Lab. The default is `none`.
+
 ```swift
 let archive = HuffmanCoding.compressToArchive("the quick brown fox")
 let decoded = try HuffmanCoding.decompressArchive(archive)
@@ -60,7 +62,7 @@ let codes = LZW.compress("TOBEORNOTTOBEORNOT — Unicode 🔒")
 let restored = try LZW.decompressThrowing(codes)
 ```
 
-Compression does not encrypt or authenticate data. Avoid compressing secrets together with attacker-controlled text before encryption because output length can reveal information.
+Compression does not encrypt or authenticate data. Avoid compressing secrets together with attacker-controlled text before encryption because ciphertext length can reveal information.
 
 ## Experimental Lab
 
@@ -83,13 +85,28 @@ let opened = try CryptVault.openFromBase64(
     using: masterKey,
     associatedData: context
 )
+
+// Explicit opt-in; opening detects the authenticated compression mode.
+let compressedToken = try CryptVault.sealToBase64(
+    "Repeated example record",
+    using: masterKey,
+    associatedData: context,
+    compression: .lzw
+)
+let openedCompressed = try CryptVault.openFromBase64(
+    compressedToken,
+    using: masterKey,
+    associatedData: context
+)
 ```
 
 Passphrase mode is also available through `CryptVault.sealToBase64(_:passphrase:associatedData:iterations:)`. Obtain a strong passphrase from the user and retain the complete envelope. Associated data is authenticated but **not encrypted**; use identifiers and context there, not secrets.
 
+Compression is opt-in for both key and passphrase sealing: pass `compression: .huffman` or `.lzw` to `seal` or `sealToBase64`. Omit the argument for `.none`. Uncompressed envelopes retain `SCE1` wire version 1; compressed envelopes use version 2 with the compression choice authenticated in the header. `open` detects the version and decompresses only after authentication, so existing version 1 envelopes remain readable.
+
 ### `--lab` / `SCL1`
 
-The `swift-crypt --lab` command composes one to three reversible byte transforms (`reverse`, `rotate1`, `swap-nibbles`, `xor-a5`), then encrypts with Ascon-AEAD128. The `SCL1` envelope stores the recipe and fresh nonce. The recipe and supplied associated data are authenticated. Opening requires the same 128-bit key and associated data.
+The `swift-crypt --lab` command can compress bytes with Huffman or LZW, compose one to three reversible byte transforms (`reverse`, `rotate1`, `swap-nibbles`, `xor-a5`), then encrypt with Ascon-AEAD128. Compression defaults to `none`. Uncompressed messages keep the `SCL1` format; compressed messages use `SCL2`, which authenticates the compression choice alongside the recipe and supplied associated data. Opening detects the format and decompresses only after authentication. It requires the same 128-bit key and associated data.
 
 On macOS 26 or newer, when Apple Foundation Models is available, the local model proposes a recipe from a short, non-secret description. Its output must match the allowed vocabulary. The model is not given plaintext, keys, or associated data. On other systems, or when the model is unavailable, enter a recipe manually.
 
@@ -97,7 +114,9 @@ On macOS 26 or newer, when Apple Foundation Models is available, the local model
 swift run swift-crypt --lab
 ```
 
-This lab path does not call SHA-256, HMAC, HKDF, PBKDF2, or `CryptVault`. The reversible transforms add no proven cryptographic strength. `SCL1` is an experimental sandbox, not a validated replacement for SHA-256 or the `SCE1` format. A generated key is displayed once for later decryption; keep it private.
+This lab path does not call SHA-256, HMAC, HKDF, PBKDF2, or `CryptVault`. The reversible transforms add no proven cryptographic strength. The lab is an experimental sandbox, not a validated replacement for SHA-256 or the `SCE1` format. A generated key is displayed once for later decryption; keep it private.
+
+Both experimental envelopes accept at most **1 MiB of plaintext when compression is enabled**. Uncompressed encryption keeps its existing input behavior. Choose compression only when the plaintext does not combine secrets with attacker-controlled content; the encrypted length can still disclose information. Compression can also increase the envelope size for some inputs.
 
 ## Learning Demos
 
@@ -138,7 +157,7 @@ targets: [
 
 ## Testing
 
-The Swift Testing suite covers official Ascon-AEAD128 known-answer vectors, SHA-256/HMAC and KDF vectors, `SCE1` round trips and tamper rejection, `SCL1` recipe and envelope validation, compression, and classical ciphers. CLI smoke checks cover argument and input handling. These checks establish behavior against the tested cases; they do not constitute an independent audit.
+The Swift Testing suite covers official Ascon-AEAD128 known-answer vectors, SHA-256/HMAC and KDF vectors, `SCE1` and `SCL1` round trips and tamper rejection, optional compression and format compatibility, and classical ciphers. CLI smoke checks cover argument and input handling. These checks establish behavior against the tested cases; they do not constitute an independent audit.
 
 ## Project Structure
 
@@ -152,7 +171,8 @@ SwiftCryptEngine/
 │   ├── SwiftCryptEngine/
 │   │   ├── AsconAEAD.swift
 │   │   ├── CryptVault.swift                  # Experimental SCE1 envelope
-│   │   ├── LabCipher.swift                   # Experimental SCL1 envelope
+│   │   ├── LabCipher.swift                   # Experimental SCL1/SCL2 envelopes
+│   │   ├── PreEncryptionCompression.swift    # Optional Huffman/LZW envelope payloads
 │   │   ├── SHA256.swift
 │   │   ├── KeyDerivation.swift
 │   │   ├── CryptoSecurity.swift
@@ -164,7 +184,8 @@ SwiftCryptEngine/
 └── Tests/
     ├── SwiftCryptEngineTests/
     │   ├── SwiftCryptEngineTests.swift
-    │   └── LabCipherTests.swift
+    │   ├── LabCipherTests.swift
+    │   └── PreEncryptionCompressionTests.swift
     └── CLISmoke.py
 ```
 

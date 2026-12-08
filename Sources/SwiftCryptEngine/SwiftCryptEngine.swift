@@ -36,6 +36,8 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
     case unsupportedEnvelopeVersion(UInt8)
     /// A lab recipe contains an unknown, repeated, or excessive transform.
     case invalidLabRecipe
+    /// Selected pre-encryption compression cannot encode this input within the supported limit.
+    case invalidCompressionParameters
 
     public var description: String {
         switch self {
@@ -67,6 +69,8 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
             return "Unsupported CryptVault envelope wire version: \(version)."
         case .invalidLabRecipe:
             return "Invalid lab recipe: choose one to three distinct supported transforms."
+        case .invalidCompressionParameters:
+            return "Compression input is too large or cannot be encoded."
         }
     }
 }

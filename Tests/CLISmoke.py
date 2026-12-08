@@ -1,7 +1,9 @@
 """Run CLI behavior checks against an already built swift-crypt executable."""
 
+import base64
 import hashlib
 import hmac
+import re
 import subprocess
 import sys
 import unittest
@@ -65,7 +67,7 @@ class CLISmokeTests(unittest.TestCase):
         ]:
             with self.subTest(option=option):
                 if option == "1":
-                    input_text = "1\nhello\nMY_PRIVATE_KEY_123\n\n0\n"
+                    input_text = "1\nhello\nMY_PRIVATE_KEY_123\n\n\n0\n"
                 elif option == "5":
                     input_text = "5\nhello\nPRIVATEKEY\n0\n"
                 else:
@@ -86,6 +88,32 @@ class CLISmokeTests(unittest.TestCase):
         result = run_cli("--demo")
         self.assertEqual(result.returncode, 0)
         self.assertEqual(result.stdout.count("Verification"), 7)
+
+    def test_optional_pre_encryption_compression(self):
+        key = "000102030405060708090a0b0c0d0e0f"
+        for choice, expected, magic in [
+            ("", "none", b"SCL1"),
+            ("huffman", "huffman", b"SCL2"),
+            ("lzw", "lzw", b"SCL2"),
+        ]:
+            with self.subTest(choice=choice):
+                sealed = run_cli(
+                    "--lab",
+                    input_text=f"1\nhello hello\nctx\nmanual\nreverse\n{choice}\n{key}\n0\n",
+                )
+                self.assertEqual(sealed.returncode, 0)
+                self.assertIn(f"Compression: {expected}", sealed.stdout)
+                envelope = re.search(r"SCL[12] envelope \(Base64\): (\S+)", sealed.stdout).group(1)
+                self.assertEqual(base64.b64decode(envelope)[:4], magic)
+                opened = run_cli("--lab", input_text=f"2\n{envelope}\n{key}\nctx\n0\n")
+                self.assertEqual(opened.returncode, 0)
+                self.assertIn("Plaintext: hello hello", opened.stdout)
+                self.assertIn(f"Authenticated compression: {expected}", opened.stdout)
+
+        vault = run_cli(input_text="1\nhello hello\n\n\nhuffman\n0\n")
+        self.assertEqual(vault.returncode, 0)
+        self.assertIn("Compression     : huffman", vault.stdout)
+        self.assertIn("Round-trip verified", vault.stdout)
 
 
 if __name__ == "__main__":
