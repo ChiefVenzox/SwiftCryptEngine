@@ -106,7 +106,9 @@ Compression is opt-in for both key and passphrase sealing: pass `compression: .h
 
 ### `--lab` / `SCL1`
 
-The `swift-crypt --lab` command can compress bytes with Huffman or LZW, compose one to three reversible byte transforms (`reverse`, `rotate1`, `swap-nibbles`, `xor-a5`), then encrypt with Ascon-AEAD128. Compression defaults to `none`. Uncompressed messages keep the `SCL1` format; compressed messages use `SCL2`, which authenticates the compression choice alongside the recipe and supplied associated data. Opening detects the format and decompresses only after authentication. It requires the same 128-bit key and associated data.
+The `swift-crypt --lab` command can compress bytes with Huffman or LZW, compose one to three reversible byte transforms (`reverse`, `rotate1`, `swap-nibbles`, `xor-a5`, `triplet128`), then encrypt with Ascon-AEAD128. Compression defaults to `none`. Uncompressed messages keep the `SCL1` format; compressed messages use `SCL2`, which authenticates the compression choice alongside the recipe and supplied associated data. Opening detects the format and decompresses only after authentication. It requires the same 128-bit key and associated data.
+
+`triplet128` divides bytes into independent 16-byte (128-bit) windows, reads each window as most-significant-bit-first 3-bit values, and substitutes `y = (5x + 5) mod 8`. The inverse table recovers `x`, so `111` encodes as `000` and `000` decodes as `111`. Any trailing bits that do not form a full triplet stay unchanged. The recipe engine runs its encode and decode steps in place, avoiding an extra full-byte-array allocation for each step. This is a reversible encoding example; the 128-bit window size does not imply 128-bit security. Ascon-AEAD128 supplies the authenticated encryption.
 
 On macOS 26 or newer, when Apple Foundation Models is available, the local model proposes a recipe from a short, non-secret description. Its output must match the allowed vocabulary. The model is not given plaintext, keys, or associated data. On other systems, or when the model is unavailable, enter a recipe manually.
 

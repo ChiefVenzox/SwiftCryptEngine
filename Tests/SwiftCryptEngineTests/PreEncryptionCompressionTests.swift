@@ -25,7 +25,7 @@ struct PreEncryptionCompressionTests {
     func compressionRoundTrips() throws {
         let labKey = [UInt8](0..<16)
         let vaultKey = SymmetricKey(size: .bits256)
-        let recipe = try LabRecipe(specification: "reverse,rotate1")
+        let recipe = try LabRecipe(specification: "reverse,rotate1,triplet128")
         let messages: [[UInt8]] = [
             [],
             Array(0...255).map(UInt8.init),

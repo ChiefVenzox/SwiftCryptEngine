@@ -103,7 +103,7 @@ struct SwiftCryptEngineCLI {
         """)
     }
 
-    // MARK: - Experimental lab (separate from the SCE1 production format)
+    // MARK: - Experimental lab
 
     private static func runLab() async {
         print("Experimental SCL1/SCL2 lab — Ascon-AEAD128 with reversible recipe steps.")
@@ -133,7 +133,7 @@ struct SwiftCryptEngineCLI {
                 print("Model recipe: \(recipe)")
             } else {
                 print("Foundation Models is unavailable or returned an invalid recipe. Enter a manual recipe.")
-                guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5): "),
+                guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5,triplet128): "),
                       let parsed = try? LabRecipe(specification: manual) else {
                     print("Invalid recipe.")
                     return
@@ -141,7 +141,7 @@ struct SwiftCryptEngineCLI {
                 recipe = parsed
             }
         } else if source == "manual" {
-            guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5): "),
+            guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5,triplet128): "),
                   let parsed = try? LabRecipe(specification: manual) else {
                 print("Invalid recipe.")
                 return
@@ -229,7 +229,7 @@ struct SwiftCryptEngineCLI {
             let session = LanguageModelSession(instructions: """
                 Design an experimental reversible byte transformation recipe. Reply with ONLY one
                 comma-separated list of 1 to 3 DISTINCT names from: reverse, rotate1,
-                swap-nibbles, xor-a5. Do not include prose, code, or cryptographic claims.
+                swap-nibbles, xor-a5, triplet128. Do not include prose, code, or cryptographic claims.
                 """)
             guard let response = try? await session.respond(to: idea) else { return nil }
             return try? LabRecipe(specification: response.content)

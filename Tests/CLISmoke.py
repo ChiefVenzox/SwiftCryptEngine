@@ -115,6 +115,20 @@ class CLISmokeTests(unittest.TestCase):
         self.assertIn("Compression     : huffman", vault.stdout)
         self.assertIn("Round-trip verified", vault.stdout)
 
+    def test_triplet128_lab_recipe(self):
+        key = "000102030405060708090a0b0c0d0e0f"
+        sealed = run_cli(
+            "--lab",
+            input_text=f"1\nhello 111\nctx\nmanual\ntriplet128,rotate1\nnone\n{key}\n0\n",
+        )
+        self.assertEqual(sealed.returncode, 0)
+        self.assertIn("Recipe: triplet128,rotate1", sealed.stdout)
+        envelope = re.search(r"SCL1 envelope \(Base64\): (\S+)", sealed.stdout).group(1)
+        opened = run_cli("--lab", input_text=f"2\n{envelope}\n{key}\nctx\n0\n")
+        self.assertEqual(opened.returncode, 0)
+        self.assertIn("Authenticated recipe: triplet128,rotate1", opened.stdout)
+        self.assertIn("Plaintext: hello 111", opened.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

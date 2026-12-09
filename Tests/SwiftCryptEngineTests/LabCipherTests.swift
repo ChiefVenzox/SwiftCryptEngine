@@ -4,6 +4,40 @@ import Testing
 
 @Suite("Experimental SCL1 lab")
 struct LabCipherTests {
+    @Test("Triplet128 maps 111 to 000 and reverses every 3-bit value")
+    func tripletMapping() throws {
+        let recipe = try LabRecipe(steps: [.triplet128])
+        let expected: [UInt8] = [5, 2, 7, 4, 1, 6, 3, 0]
+        for value in UInt8(0)...7 {
+            var bytes: [UInt8] = [value << 5]
+            recipe.encode(&bytes)
+            #expect(bytes[0] >> 5 == expected[Int(value)])
+            recipe.decode(&bytes)
+            #expect(bytes == [value << 5])
+        }
+        var allOnes = [UInt8](repeating: 0xff, count: 16)
+        recipe.encode(&allOnes)
+        #expect(allOnes[0] >> 5 == 0)
+        #expect(allOnes[15] & 0b11 == 0b11)
+        recipe.decode(&allOnes)
+        #expect(allOnes == [UInt8](repeating: 0xff, count: 16))
+    }
+
+    @Test("Triplet128 preserves every byte across partial and full window boundaries")
+    func tripletBoundaries() throws {
+        let recipe = try LabRecipe(steps: [.triplet128, .rotate1, .reverse])
+        for count in 0...34 {
+            let original = (0..<count).map { UInt8(truncatingIfNeeded: $0 &* 73 &+ 41) }
+            var bytes = original
+            recipe.encode(&bytes)
+            recipe.decode(&bytes)
+            #expect(bytes == original)
+            let envelope = try LabCipher.seal(plaintext: original, key: [UInt8](0..<16), recipe: recipe)
+            let opened = try LabCipher.open(envelope: envelope, key: [UInt8](0..<16))
+            #expect(opened.plaintext == original)
+        }
+    }
+
     @Test("All allowed recipes round-trip binary and UTF-8 payloads")
     func recipesRoundTrip() throws {
         let key = [UInt8](0..<16)

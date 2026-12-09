@@ -7,6 +7,7 @@ public struct LabRecipe: Sendable, Equatable, CustomStringConvertible {
         case rotate1 = 2
         case swapNibbles = 3
         case xorA5 = 4
+        case triplet128 = 5
 
         public var name: String {
             switch self {
@@ -14,6 +15,7 @@ public struct LabRecipe: Sendable, Equatable, CustomStringConvertible {
             case .rotate1: "rotate1"
             case .swapNibbles: "swap-nibbles"
             case .xorA5: "xor-a5"
+            case .triplet128: "triplet128"
             }
         }
 
@@ -43,24 +45,66 @@ public struct LabRecipe: Sendable, Equatable, CustomStringConvertible {
 
     public var description: String { steps.map(\.name).joined(separator: ",") }
 
-    fileprivate func apply(to input: [UInt8]) -> [UInt8] {
-        steps.reduce(input) { bytes, step in Self.transform(bytes, step: step, inverse: false) }
+    /// Applies the recipe in place. These reversible steps do not provide encryption.
+    public func encode(_ bytes: inout [UInt8]) {
+        for step in steps { Self.transform(&bytes, step: step, inverse: false) }
     }
 
-    fileprivate func undo(on input: [UInt8]) -> [UInt8] {
-        steps.reversed().reduce(input) { bytes, step in Self.transform(bytes, step: step, inverse: true) }
+    /// Reverses the recipe in place, after the envelope has been authenticated.
+    public func decode(_ bytes: inout [UInt8]) {
+        for step in steps.reversed() { Self.transform(&bytes, step: step, inverse: true) }
     }
 
-    private static func transform(_ input: [UInt8], step: Step, inverse: Bool) -> [UInt8] {
+    private static func transform(_ bytes: inout [UInt8], step: Step, inverse: Bool) {
         switch step {
         case .reverse:
-            return Array(input.reversed())
+            bytes.reverse()
         case .rotate1:
-            return input.map { inverse ? ($0 >> 1 | $0 << 7) : ($0 << 1 | $0 >> 7) }
+            for index in bytes.indices {
+                let byte = bytes[index]
+                bytes[index] = inverse ? (byte >> 1 | byte << 7) : (byte << 1 | byte >> 7)
+            }
         case .swapNibbles:
-            return input.map { $0 << 4 | $0 >> 4 }
+            for index in bytes.indices {
+                let byte = bytes[index]
+                bytes[index] = byte << 4 | byte >> 4
+            }
         case .xorA5:
-            return input.map { $0 ^ 0xA5 }
+            for index in bytes.indices { bytes[index] ^= 0xA5 }
+        case .triplet128:
+            LabTriplet128.transform(&bytes, inverse: inverse)
+        }
+    }
+}
+
+/// A reversible 3-bit substitution over successive 128-bit windows.
+/// The lookup tables implement y = (5x + 5) mod 8 and its inverse.
+/// In particular, encoding 111 yields 000; decoding 000 yields 111.
+/// This is an experimental encoding step, not a cryptographic primitive.
+private enum LabTriplet128 {
+    private static let encodeTable: [UInt8] = [5, 2, 7, 4, 1, 6, 3, 0]
+    private static let decodeTable: [UInt8] = [7, 4, 1, 6, 3, 0, 5, 2]
+
+    static func transform(_ bytes: inout [UInt8], inverse: Bool) {
+        let table = inverse ? decodeTable : encodeTable
+        var blockStart = 0
+        while blockStart < bytes.count {
+            let blockEnd = min(blockStart + 16, bytes.count)
+            let tripletCount = (blockEnd - blockStart) * 8 / 3
+            for group in 0..<tripletCount {
+                let bitOffset = group * 3
+                let byteIndex = blockStart + bitOffset / 8
+                let shift = 13 - bitOffset % 8
+                let nextIndex = byteIndex + 1
+                let window = UInt16(bytes[byteIndex]) << 8
+                    | (nextIndex < blockEnd ? UInt16(bytes[nextIndex]) : 0)
+                let mask = UInt16(7) << shift
+                let value = Int((window & mask) >> shift)
+                let changed = (window & ~mask) | UInt16(table[value]) << shift
+                bytes[byteIndex] = UInt8(truncatingIfNeeded: changed >> 8)
+                if nextIndex < blockEnd { bytes[nextIndex] = UInt8(truncatingIfNeeded: changed) }
+            }
+            blockStart = blockEnd
         }
     }
 }
@@ -79,13 +123,14 @@ public enum LabCipher: Sendable {
         associatedData: some Collection<UInt8> = [],
         compression: CompressionMode = .none
     ) throws(SwiftCryptError) -> [UInt8] {
-        let compressed = try PreEncryptionCompression.compress(Array(plaintext), mode: compression)
+        var compressed = try PreEncryptionCompression.compress(Array(plaintext), mode: compression)
         var header = (compression == .none ? legacyMagic : compressedMagic)
             + [UInt8(recipe.steps.count)] + recipe.steps.map(\.rawValue)
         if compression != .none { header.append(compression.rawValue) }
         let aad = authenticatedData(header: header, context: Array(associatedData))
+        recipe.encode(&compressed)
         let box = try AsconAEAD.seal(
-            plaintext: recipe.apply(to: compressed),
+            plaintext: compressed,
             key: key,
             associatedData: aad
         )
@@ -135,8 +180,9 @@ public enum LabCipher: Sendable {
         let header = Array(bytes[..<headerEnd])
         let box = try AsconAEAD.SealedBox(combined: bytes[headerEnd...])
         let aad = authenticatedData(header: header, context: Array(associatedData))
-        let transformed = try AsconAEAD.open(box, key: key, associatedData: aad)
-        let plaintext = try PreEncryptionCompression.decompress(recipe.undo(on: transformed), mode: compression)
+        var transformed = try AsconAEAD.open(box, key: key, associatedData: aad)
+        recipe.decode(&transformed)
+        let plaintext = try PreEncryptionCompression.decompress(transformed, mode: compression)
         return (plaintext, recipe, compression)
     }
 
