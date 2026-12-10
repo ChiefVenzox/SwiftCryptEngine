@@ -7,14 +7,13 @@ import Foundation
 /// Optional Huffman/LZW compression is disabled by default and can expose information through ciphertext length.
 ///
 /// ### Design Goals
-/// - **256-Bit Master Key Space:** Preserves $2^{256}$ classical ($2^{128}$ Grover quantum) brute-force resistance
-///   while deriving a fresh 128-bit per-message `Ascon-AEAD128` subkey via `HKDF-SHA256`.
-/// - **Per-Envelope Key Isolation:** Unique 128-bit CSPRNG `salt` and 128-bit CSPRNG `nonce` ensure every
-///   encryption call derives an independent ephemeral key, eliminating nonce-collision key wear-out.
-/// - **CMT-4 Key Commitment:** Embeds and verifies a 128-bit HKDF key-commitment tag alongside Ascon's
-///   128-bit AEAD tag, preventing multi-key collision ("invisible salamander") attacks.
-/// - **Bijective Header & AAD Authentication:** Authenticates the complete binary header, KDF parameters,
-///   and length-framed caller Associated Data (`AAD`) in constant time before releasing plaintext.
+/// - **256-Bit Master Key Input:** Derives a 128-bit per-message `Ascon-AEAD128` subkey via `HKDF-SHA256`.
+///   The 256-bit input does not make the resulting AEAD a 256-bit cipher.
+/// - **Per-Envelope Key Derivation:** Fresh random salt and nonce values make subkey reuse unlikely.
+/// - **Key Commitment Field:** Verifies a 128-bit HKDF value alongside Ascon's 128-bit AEAD tag;
+///   this composition has not been independently audited.
+/// - **Header & AAD Authentication:** Includes the complete header and length-framed caller Associated Data
+///   (`AAD`) in AEAD verification before returning plaintext.
 public struct CryptVault: Sendable {
 
     /// 4-byte ASCII magic header `"SCE1"` (`0x53, 0x43, 0x45, 0x31`).
@@ -157,7 +156,7 @@ public struct CryptVault: Sendable {
         )
     }
 
-    /// Stretches `passphrase` and opens a passphrase-protected `SCE1` binary envelope in constant time.
+    /// Stretches `passphrase` and authenticates a passphrase-protected `SCE1` envelope before returning plaintext.
     public static func open(
         envelope: some Collection<UInt8>,
         passphrase: String,
@@ -328,7 +327,7 @@ public struct CryptVault: Sendable {
         let canonicalAAD = buildCanonicalAAD(header: parsed.header, callerAAD: associatedData)
 
         // Always execute AEAD decryption before checking commitmentMatches so failure latency is uniform.
-        let compressedPayload: [UInt8]
+        var compressedPayload: [UInt8]
         do {
             compressedPayload = try AsconAEAD.decryptDetached(
                 ciphertext: parsed.ciphertext,
@@ -341,8 +340,7 @@ public struct CryptVault: Sendable {
             throw .authenticationFailed
         }
         guard commitmentMatches else {
-            var toWipe = compressedPayload
-            ConstantTime.zeroize(&toWipe)
+            ConstantTime.zeroize(&compressedPayload)
             throw .authenticationFailed
         }
         return try PreEncryptionCompression.decompress(compressedPayload, mode: parsed.compression)

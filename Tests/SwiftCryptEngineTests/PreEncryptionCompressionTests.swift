@@ -4,6 +4,35 @@ import Testing
 
 @Suite("Optional pre-encryption compression")
 struct PreEncryptionCompressionTests {
+    @Test("LZW code stream remains compatible with existing compressed envelopes")
+    func lzwWireCompatibility() throws {
+        let plaintext = Array("TOBEORNOTTOBEORTOBEORNOT".utf8)
+        let expectedCodes = [84, 79, 66, 69, 79, 82, 78, 79, 84, 256, 258, 260, 265, 259, 261, 263]
+        #expect(LZW.compressBytes(plaintext) == expectedCodes)
+
+        var payload: [UInt8] = [0, 0, 0, UInt8(plaintext.count), 0, 0, 0, UInt8(expectedCodes.count)]
+        for code in expectedCodes {
+            payload.append(UInt8(truncatingIfNeeded: code >> 24))
+            payload.append(UInt8(truncatingIfNeeded: code >> 16))
+            payload.append(UInt8(truncatingIfNeeded: code >> 8))
+            payload.append(UInt8(truncatingIfNeeded: code))
+        }
+        #expect(try PreEncryptionCompression.compress(plaintext, mode: .lzw) == payload)
+        #expect(try PreEncryptionCompression.decompress(payload, mode: .lzw) == plaintext)
+    }
+
+    @Test("LZW paths agree across byte patterns and lengths")
+    func lzwBytePatterns() throws {
+        for count in 0...260 {
+            let input = (0..<count).map { UInt8(truncatingIfNeeded: $0 &* 73 &+ count) }
+            let codes = LZW.compressBytes(input)
+            #expect(try LZW.decompressBytesThrowing(codes) == input)
+            if #available(anyAppleOS 26.0, *) {
+                #expect(LZW.compress(input.span) == codes)
+            }
+        }
+    }
+
     @Test("SCL1 and SCE1 stay the default wire formats")
     func defaultsRemainUncompressed() throws {
         let labKey = [UInt8](0..<16)

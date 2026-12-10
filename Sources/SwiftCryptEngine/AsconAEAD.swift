@@ -97,7 +97,7 @@ public struct AsconAEAD: Sendable {
         return try SealedBox(nonce: effectiveNonce, ciphertext: ciphertext, tag: tag)
     }
 
-    /// Authenticates and decrypts a `SealedBox` in constant time, releasing plaintext only if valid.
+    /// Authenticates and decrypts a `SealedBox`, releasing plaintext only if the tag is valid.
     public static func open(
         _ box: SealedBox,
         key: some Collection<UInt8>,
@@ -114,7 +114,7 @@ public struct AsconAEAD: Sendable {
 
     // MARK: - Swift 6.4 Span<UInt8> Overloads
 
-    /// Zero-copy `Span<UInt8>` detached encryption overload for `Ascon-AEAD128`.
+    /// Accepts borrowed `Span<UInt8>` inputs; copies them into the internal byte-array engine.
     @available(anyAppleOS 26.0, *)
     public static func encryptDetached(
         plaintext: Span<UInt8>,
@@ -151,7 +151,7 @@ public struct AsconAEAD: Sendable {
 
     /// Verifies `tag` in constant time and decrypts `ciphertext` according to NIST SP 800-232 `Ascon-AEAD128.dec`.
     ///
-    /// If tag verification fails, the temporary plaintext buffer is zeroized prior to throwing `.authenticationFailed`.
+    /// If tag verification fails, attempts to overwrite the temporary plaintext before throwing `.authenticationFailed`.
     public static func decryptDetached(
         ciphertext: some Collection<UInt8>,
         tag: some Collection<UInt8>,

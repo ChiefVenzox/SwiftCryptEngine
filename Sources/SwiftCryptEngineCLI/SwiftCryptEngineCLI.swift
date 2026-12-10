@@ -468,7 +468,7 @@ struct SwiftCryptEngineCLI {
                 print("SCE1 Envelope 1 : \(envelopeA)")
                 print("SCE1 Envelope 2 : \(envelopeB)")
                 print("Semantic Sec.   : \(envelopeA != envelopeB ? "✓ Distinct ciphertexts via fresh salt/nonce" : "✗ Deterministic")")
-                print("Tamper Guard    : \(tamperBlocked ? "✓ Context/AAD tampering rejected in constant time" : "✗ Failed")")
+                print("Tamper Guard    : \(tamperBlocked ? "✓ Context/AAD tampering rejected" : "✗ Failed")")
                 print("Opened          : \(opened)")
                 print("Verification    : \(opened == text ? "✓ Round-trip verified" : "✗ Mismatch")")
                 verified = envelopeA != envelopeB && tamperBlocked && opened == text

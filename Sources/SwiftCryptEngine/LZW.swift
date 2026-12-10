@@ -6,66 +6,13 @@ public struct LZW: Sendable {
     /// Compresses a borrowed `Span<UInt8>` byte buffer into LZW integer codes.
     @available(anyAppleOS 26.0, *)
     public static func compress(_ span: Span<UInt8>) -> [Int] {
-        guard !span.isEmpty else { return [] }
-
-        var dictionary = initialEncodeDictionary()
-        var currentSequence: [UInt8] = []
-        var result: [Int] = []
-        var nextCode = 256
-
-        for byte in span {
-            var candidate = currentSequence
-            candidate.append(byte)
-
-            if dictionary[candidate] != nil {
-                currentSequence = candidate
-            } else {
-                if let existingCode = dictionary[currentSequence] {
-                    result.append(existingCode)
-                }
-                dictionary[candidate] = nextCode
-                nextCode += 1
-                currentSequence = [byte]
-            }
-        }
-
-        if !currentSequence.isEmpty, let finalCode = dictionary[currentSequence] {
-            result.append(finalCode)
-        }
-
-        return result
+        compressCore(byteCount: span.count) { span[$0] }
     }
 
     /// Compresses any byte collection into an array of LZW integer codes.
     public static func compressBytes(_ bytes: some Collection<UInt8>) -> [Int] {
-        guard !bytes.isEmpty else { return [] }
-
-        var dictionary = initialEncodeDictionary()
-        var currentSequence: [UInt8] = []
-        var result: [Int] = []
-        var nextCode = 256
-
-        for byte in bytes {
-            var candidate = currentSequence
-            candidate.append(byte)
-
-            if dictionary[candidate] != nil {
-                currentSequence = candidate
-            } else {
-                if let existingCode = dictionary[currentSequence] {
-                    result.append(existingCode)
-                }
-                dictionary[candidate] = nextCode
-                nextCode += 1
-                currentSequence = [byte]
-            }
-        }
-
-        if !currentSequence.isEmpty, let finalCode = dictionary[currentSequence] {
-            result.append(finalCode)
-        }
-
-        return result
+        let input = Array(bytes)
+        return compressCore(byteCount: input.count) { input[$0] }
     }
 
     /// Compresses a UTF-8 `String` (including Unicode, emojis, and CRLF sequences) into LZW integer codes.
@@ -162,16 +109,42 @@ public struct LZW: Sendable {
         )
     }
 
-    // MARK: - Initial Byte Tables
+    // MARK: - Dictionary Encoding
 
-    private static func initialEncodeDictionary() -> [[UInt8]: Int] {
-        var dictionary: [[UInt8]: Int] = [:]
-        dictionary.reserveCapacity(512)
-        for byteValue in 0..<256 {
-            dictionary[[UInt8(byteValue)]] = byteValue
-        }
-        return dictionary
+    /// Stores each new phrase as a transition from an existing phrase code and one byte.
+    /// This avoids copying a growing byte array for every candidate phrase.
+    private struct Transition: Hashable {
+        let prefixCode: Int
+        let nextByte: UInt8
     }
+
+    private static func compressCore(byteCount: Int, byteAt: (Int) -> UInt8) -> [Int] {
+        guard byteCount > 0 else { return [] }
+
+        var transitions: [Transition: Int] = [:]
+        transitions.reserveCapacity(min(byteCount, 4096))
+        var result: [Int] = []
+        result.reserveCapacity(min(byteCount, 4096))
+        var currentCode = Int(byteAt(0))
+        var nextCode = 256
+
+        for index in 1..<byteCount {
+            let byte = byteAt(index)
+            let transition = Transition(prefixCode: currentCode, nextByte: byte)
+            if let existingCode = transitions[transition] {
+                currentCode = existingCode
+            } else {
+                result.append(currentCode)
+                transitions[transition] = nextCode
+                nextCode += 1
+                currentCode = Int(byte)
+            }
+        }
+        result.append(currentCode)
+        return result
+    }
+
+    // MARK: - Initial Byte Tables
 
     private static func initialDecodeDictionary() -> [Int: [UInt8]] {
         var dictionary: [Int: [UInt8]] = [:]

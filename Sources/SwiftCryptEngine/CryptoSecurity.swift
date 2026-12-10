@@ -27,7 +27,8 @@ public enum ConstantTime: Sendable {
         return diff == 0
     }
 
-    /// Overwrites all bytes in `buffer` with zeroes to reduce lifetime of sensitive key material in memory.
+    /// Best-effort overwrite of this array's current storage. Swift copies and compiler temporaries
+    /// may retain earlier bytes, so this is not a guaranteed erasure of every secret copy.
     @inline(never)
     public static func zeroize(_ buffer: inout [UInt8]) {
         buffer.withUnsafeMutableBufferPointer { ptr in
@@ -83,7 +84,7 @@ public struct SymmetricKey: Sendable, Equatable, CustomStringConvertible, Custom
     public enum Size: Int, Sendable, Equatable {
         /// 128-bit key (16 bytes), used directly by `AsconAEAD` (NIST SP 800-232).
         case bits128 = 16
-        /// 256-bit key (32 bytes), used by `CryptVault` for 256-bit master-key security and subkey derivation.
+        /// 256-bit key (32 bytes), used by `CryptVault` as master-key input for subkey derivation.
         case bits256 = 32
 
         public var byteCount: Int { rawValue }

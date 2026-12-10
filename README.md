@@ -49,7 +49,7 @@ let subkey = try HKDF.deriveKey(
 
 ### Lossless compression
 
-- **[`HuffmanCoding` and `HuffmanArchive`](Sources/SwiftCryptEngine/HuffmanCoding.swift):** Canonical prefix coding and self-contained bit-packed archives.
+- **[`HuffmanCoding` and `HuffmanArchive`](Sources/SwiftCryptEngine/HuffmanCoding.swift):** Deterministic Huffman prefix coding and self-contained bit-packed archives.
 - **[`LZW`](Sources/SwiftCryptEngine/LZW.swift):** UTF-8 byte-level dictionary compression.
 
 Both codecs can also be selected explicitly before encryption in the Experimental Lab. The default is `none`.

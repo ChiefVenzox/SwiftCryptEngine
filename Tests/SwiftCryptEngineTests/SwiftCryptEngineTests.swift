@@ -257,7 +257,7 @@ struct SwiftCryptEngineTests {
 
     // MARK: - CryptVault (SCE1 256-Bit Key-Committing Envelope) Tests
 
-    @Test("CryptVault — 256-Bit SymmetricKey IND-CCA2 & CMT-4 Key-Committing Round-Trip")
+    @Test("CryptVault — 256-bit key round-trip and tamper rejection")
     func testCryptVaultSymmetricKeyMode() throws {
         let key = SymmetricKey(size: .bits256)
         let wrongKey = SymmetricKey(size: .bits256)
@@ -290,6 +290,39 @@ struct SwiftCryptEngineTests {
         rawEnvelope[45] ^= 0xFF // Inside 16-byte CMT-4 commitment field [42..<58]
         #expect(throws: SwiftCryptError.authenticationFailed) {
             _ = try CryptVault.open(envelope: rawEnvelope, using: key, associatedData: contextAAD.utf8)
+        }
+    }
+
+    @Test("CryptVault rejects a valid AEAD tag paired with a wrong key commitment")
+    func testCryptVaultCommitmentAfterAEAD() throws {
+        let key = try SymmetricKey(bytes: [UInt8](0..<32))
+        let plaintext = Array("commitment check".utf8)
+        let callerAAD = Array("record:7".utf8)
+        let original = try CryptVault.seal(plaintext: plaintext, using: key, associatedData: callerAAD)
+        var header = Array(original.prefix(58))
+        let salt = Array(header[10..<26])
+        let nonce = Array(header[26..<42])
+        header[42] ^= 1
+
+        let subkey = try HKDF.deriveKey(
+            inputKeyMaterial: key.rawBytes,
+            salt: salt + nonce,
+            info: Array("SwiftCryptEngine.CryptVault.SCE1.Subkey+CMT4".utf8),
+            outputByteCount: 32
+        )
+        var framedAAD = header
+        framedAAD.append(UInt8(callerAAD.count))
+        framedAAD.append(contentsOf: repeatElement(0, count: 7))
+        framedAAD.append(contentsOf: callerAAD)
+        let (ciphertext, tag) = try AsconAEAD.encryptDetached(
+            plaintext: plaintext, key: subkey.prefix(16), nonce: nonce, associatedData: framedAAD
+        )
+        #expect(try AsconAEAD.decryptDetached(
+            ciphertext: ciphertext, tag: tag, key: subkey.prefix(16), nonce: nonce,
+            associatedData: framedAAD
+        ) == plaintext)
+        #expect(throws: SwiftCryptError.authenticationFailed) {
+            _ = try CryptVault.open(envelope: header + ciphertext + tag, using: key, associatedData: callerAAD)
         }
     }
 
