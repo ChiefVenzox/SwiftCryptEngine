@@ -14,7 +14,7 @@ let tokenizers: Target.Dependency = .product(
 let package = Package(
     name: "SwiftCryptEngine",
     platforms: [
-        .macOS(.v14),
+        .macOS(.v26),
         .iOS(.v17),
         .tvOS(.v17),
         .watchOS(.v10),

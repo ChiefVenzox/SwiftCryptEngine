@@ -128,7 +128,9 @@ public final class MLXLanguageModel {
                 try inferenceStep {
                     try withError {
                         _ = decoder.forward(ids, offset: offset, cache: cache, project: false)
-                        eval(cache.flatMap { [$0.keys, $0.values] })
+                        // Keep prefill chunks on the GPU timeline without a
+                        // host-side wait after every cache materialization.
+                        asyncEval(cache.flatMap { [$0.keys, $0.values] })
                     }
                 }
                 offset = end
@@ -141,9 +143,10 @@ public final class MLXLanguageModel {
                     let next = temperature == 0 ? logits.argMax() :
                         MLXRandom.categorical(logits.asType(.float32) / temperature)
                     let pending = next.asType(.int32).reshaped(1)
-                    // Materialize slice updates with the prediction so lazy
-                    // cache graphs cannot retain earlier steps indefinitely.
-                    asyncEval([pending] + cache.flatMap { [$0.keys, $0.values] })
+                    // The sampled token depends on the latest cache writes.
+                    // Evaluating only the token avoids re-materializing the
+                    // full KV prefix on every decode step.
+                    asyncEval(pending)
                     return pending
                 }
             }

@@ -12,16 +12,16 @@ public struct XORCipher: Sendable {
         result.reserveCapacity(input.count)
 
         if key.isEmpty {
-            for byte in input {
-                result.append(byte)
+            for index in 0..<input.count {
+                result.append(input[index])
             }
             return result
         }
 
         let keyCount = key.count
         var keyIndex = 0
-        for byte in input {
-            result.append(byte ^ key[keyIndex])
+        for index in 0..<input.count {
+            result.append(input[index] ^ key[keyIndex])
             keyIndex = (keyIndex + 1) % keyCount
         }
         return result

@@ -72,7 +72,7 @@ printf 'Bir KV önbelleği nasıl çalışır?\n' | "$runner" "$HOME/Models/Qwen
 - Use a trusted local directory with `config.json` and `model.safetensors` or `model-*.safetensors` shards. Text mode also requires `tokenizer.json` and `tokenizer_config.json`. The optional `generation_config.json` can override `eos_token_id` with an integer or a list.
 - The decoder supports standard Qwen2 and Qwen2.5 (`model_type=qwen2`) and bias-free Llama (`model_type=llama`) with full causal attention, SiLU, RMSNorm and unscaled, nontraditional RoPE. Sliding windows, scaled RoPE, MoE and Qwen3 are outside this subset.
 - By default dense FP16, BF16 and FP32 weights run as FP16 on Metal or FP32 on CPU. The Metal benchmark preserves native precision with `useCheckpointPrecision: true`. MLX affine 4-bit and 8-bit matrices use packed UInt32 weights, scales and biases. The `quantization` object must specify `bits` and `group_size` (32, 64 or 128). GGUF, GPTQ and AWQ files require conversion before use.
-- Budget memory for weights, workspace and the request's KV cache. The cache uses approximately `2 × layers × KV heads × head width × allocated tokens × bytes per element` bytes. It starts at up to 256 tokens and grows geometrically within the requested length. Chunking bounds prefill work per step. The full cache still grows with context.
+- Budget memory for weights, workspace and the request's KV cache. The cache uses approximately `2 × layers × KV heads × head width × allocated tokens × bytes per element` bytes. Each request allocates the prompt-plus-output capacity once and then writes new keys and values into that buffer. Chunking bounds prefill work per step.
 
 ### Reuse the model from Swift
 

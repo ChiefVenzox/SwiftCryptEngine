@@ -4,7 +4,7 @@ import PackageDescription
 // Build this package with Xcode to compile and bundle MLX's Metal shaders.
 let package = Package(
     name: "MetalRunner",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v26)],
     dependencies: [
         .package(name: "SwiftCryptEngine", path: "../..", traits: ["MLXText"])
     ],

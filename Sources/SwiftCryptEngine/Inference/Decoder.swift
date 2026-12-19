@@ -2,8 +2,8 @@
 import Foundation
 import MLX
 
-/// One request owns the cache. The current prefix is a view into blocks grown
-/// in increments, so appending a token does not concatenate the full history.
+/// One request owns the cache. Buffers are allocated to the request limit up
+/// front, so appending a token writes into the existing storage.
 final class DecoderCache {
     private(set) var keys: MLXArray
     private(set) var values: MLXArray
@@ -11,20 +11,16 @@ final class DecoderCache {
 
     init(config: DecoderConfig, dtype: DType, limit: Int) {
         self.limit = limit
-        let shape = [1, config.numKeyValueHeads, min(256, limit), config.width]
+        // Allocate the request capacity once so prefill does not concatenate
+        // and recopy the growing KV prefix at each geometric step.
+        let shape = [1, config.numKeyValueHeads, limit, config.width]
         keys = MLXArray.zeros(shape, dtype: dtype)
         values = MLXArray.zeros(shape, dtype: dtype)
     }
 
     func append(_ k: MLXArray, _ v: MLXArray, offset: Int) -> (MLXArray, MLXArray) {
         let end = offset + k.dim(2)
-        let capacity = keys.dim(2)
-        if end > capacity {
-            var shape = keys.shape
-            shape[2] = min(limit, max(end, capacity * 2)) - capacity
-            keys = concatenated([keys, MLXArray.zeros(shape, dtype: k.dtype)], axis: 2)
-            values = concatenated([values, MLXArray.zeros(shape, dtype: v.dtype)], axis: 2)
-        }
+        precondition(end <= limit)
         keys[.ellipsis, offset..<end, 0...] = k
         values[.ellipsis, offset..<end, 0...] = v
         return (keys[.ellipsis, ..<end, 0...], values[.ellipsis, ..<end, 0...])
