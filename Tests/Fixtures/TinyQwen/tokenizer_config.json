@@ -1,0 +1,7 @@
+{
+  "tokenizer_class": "Qwen2Tokenizer",
+  "unk_token": "<unk>",
+  "eos_token": "<eos>",
+  "model_max_length": 1024,
+  "chat_template": "{% for message in messages %}{{ message['content'] }}{% endfor %}"
+}

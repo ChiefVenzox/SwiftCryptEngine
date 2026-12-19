@@ -2,107 +2,59 @@ import Foundation
 import Testing
 @testable import SwiftCryptEngine
 
-@Suite("Experimental SCL1 lab")
+@Suite("Read-only SCL1/SCL2 migration")
 struct LabCipherTests {
-    @Test("Triplet128 maps 111 to 000 and reverses every 3-bit value")
-    func tripletMapping() throws {
-        let recipe = try LabRecipe(steps: [.triplet128])
-        let expected: [UInt8] = [5, 2, 7, 4, 1, 6, 3, 0]
-        for value in UInt8(0)...7 {
-            var bytes: [UInt8] = [value << 5]
-            recipe.encode(&bytes)
-            #expect(bytes[0] >> 5 == expected[Int(value)])
-            recipe.decode(&bytes)
-            #expect(bytes == [value << 5])
-        }
-        var allOnes = [UInt8](repeating: 0xff, count: 16)
-        recipe.encode(&allOnes)
-        #expect(allOnes[0] >> 5 == 0)
-        #expect(allOnes[15] & 0b11 == 0b11)
-        recipe.decode(&allOnes)
-        #expect(allOnes == [UInt8](repeating: 0xff, count: 16))
-    }
+    // Fixtures written by swift-crypt --lab at 6347227 using all five legacy steps.
+    let key = [UInt8](0..<16)
+    let context = Array("legacy".utf8)
+    let scl1 = "U0NMMQMBAgW+eHJuUcnyU/vBTmBeeXgqA3Vf3pvsGbc8sZBv1zGZRtSl8zr6EtYwGYlA98lHcpMOxjmBY2bLFMkPZej/Rw=="
+    let huffman = "U0NMMgIDBAFHHHSqkLfhY/zNY+VqOtB9PCCYXaoCT1ec9RNiM6VHAw/vK/NQQRMBcvwerZeDkqUxJt//gx3MtnDwtfMf+GotAGeJ3uHRjDVzRaIZ9dCawWDE/lm2G02MwqS651yxct85G+bH+oeUTN0o8aC/LUb+0uxo5qq9ZWNkIuUWLKYEI2Z1Hs/Kzp4vEKBvXR9TtWOxSUmlUoNFjUPbMOBJ6h0irxS36ruj1fCm"
+    let lzw = "U0NMMgEFAiRr5AhBJ64W3s691JA1jZSzspO8n+rjZll22P6Dxr9vmsjQu8129EPGnm/YFGSWYjDk6YnYkwYFj3iMTV7u5o0VbgYuDE7i8PNpo6+WCXwBI6whWk2W2MciZmiCkGsqFpK4897r7HDmDuVZX7YL425BFc5ra/hi5DXB4HUHbhGdsORxdwj5pOtn3g4sFpqIJjhdOL62hZK0HkbkAoLeWyk="
 
-    @Test("Triplet128 preserves every byte across partial and full window boundaries")
-    func tripletBoundaries() throws {
-        let recipe = try LabRecipe(steps: [.triplet128, .rotate1, .reverse])
-        for count in 0...34 {
-            let original = (0..<count).map { UInt8(truncatingIfNeeded: $0 &* 73 &+ 41) }
-            var bytes = original
-            recipe.encode(&bytes)
-            recipe.decode(&bytes)
-            #expect(bytes == original)
-            let envelope = try LabCipher.seal(plaintext: original, key: [UInt8](0..<16), recipe: recipe)
-            let opened = try LabCipher.open(envelope: envelope, key: [UInt8](0..<16))
-            #expect(opened.plaintext == original)
+    @Test func opensOldEnvelopes() throws {
+        for (encoded, steps, mode) in [
+            (scl1, "reverse,rotate1,triplet128", CompressionMode.none),
+            (huffman, "swap-nibbles,xor-a5", .huffman),
+            (lzw, "triplet128", .lzw),
+        ] {
+            let envelope = try #require(Data(base64Encoded: encoded))
+            let opened = try LabCipher.openWithMetadata(envelope: envelope, key: key, associatedData: context)
+            #expect(opened.plaintext == Array("existing document 123 Türkçe".utf8))
+            #expect(opened.recipe.description == steps)
+            #expect(opened.compression == mode)
         }
     }
 
-    @Test("All allowed recipes round-trip binary and UTF-8 payloads")
-    func recipesRoundTrip() throws {
-        let key = [UInt8](0..<16)
-        let inputs: [[UInt8]] = [[], [0, 0xff, 0x81, 0x7f], Array("Merhaba 🔒".utf8)]
-        let steps = LabRecipe.Step.allCases
-        func check(_ selected: [LabRecipe.Step]) throws {
-            let recipe = try LabRecipe(steps: selected)
-            for input in inputs {
-                let envelope = try LabCipher.seal(
-                    plaintext: input, key: key, recipe: recipe, associatedData: Array("tenant:7".utf8)
-                )
-                let opened = try LabCipher.open(
-                    envelope: envelope, key: key, associatedData: Array("tenant:7".utf8)
-                )
-                #expect(opened.plaintext == input)
-                #expect(opened.recipe == recipe)
-            }
-        }
-        for first in steps {
-            try check([first])
-            for second in steps where second != first {
-                try check([first, second])
-                for third in steps where third != first && third != second {
-                    try check([first, second, third])
-                }
-            }
-        }
-    }
-
-    @Test("Recipe, nonce, ciphertext, tag, key, and caller context are authenticated")
-    func rejectsTampering() throws {
-        let key = [UInt8](0..<16)
-        let recipe = try LabRecipe(specification: "reverse")
-        let envelope = try LabCipher.seal(
-            plaintext: Array("secret".utf8), key: key, recipe: recipe, associatedData: [1, 2, 3]
-        )
-        // SCL1 (4) + count (1) + recipe (1) + nonce (16) + ciphertext + tag (16)
-        let tamperCases: [(Int, UInt8)] = [(5, 3), (6, 1), (22, 1), (envelope.count - 1, 1)]
-        for (index, mask) in tamperCases {
+    @Test func rejectsTampering() throws {
+        let envelope = try #require(Data(base64Encoded: huffman))
+        // Recipe, compression, nonce, ciphertext and tag.
+        for (index, mask) in [(5, UInt8(2)), (7, 3), (8, 1), (24, 1), (envelope.count - 1, 1)] {
             var modified = envelope
             modified[index] ^= mask
             #expect(throws: SwiftCryptError.authenticationFailed) {
-                _ = try LabCipher.open(envelope: modified, key: key, associatedData: [1, 2, 3])
+                _ = try LabCipher.open(envelope: modified, key: key, associatedData: context)
             }
         }
         #expect(throws: SwiftCryptError.authenticationFailed) {
-            _ = try LabCipher.open(envelope: envelope, key: [UInt8](repeating: 0, count: 16), associatedData: [1, 2, 3])
+            _ = try LabCipher.open(envelope: envelope, key: key.reversed(), associatedData: context)
         }
         #expect(throws: SwiftCryptError.authenticationFailed) {
-            _ = try LabCipher.open(envelope: envelope, key: key, associatedData: [1, 2, 4])
+            _ = try LabCipher.open(envelope: envelope, key: key, associatedData: [])
         }
     }
 
-    @Test("Untrusted recipes and truncated envelopes are rejected")
-    func rejectsInvalidFormats() throws {
-        for specification in ["", "reverse,reverse", "reverse,rotate1,swap-nibbles,xor-a5", "reverse,custom", "reverse,"] {
-            #expect(throws: SwiftCryptError.invalidLabRecipe) {
-                _ = try LabRecipe(specification: specification)
+    @Test func rejectsMalformedInput() throws {
+        let bytes = try #require(Data(base64Encoded: scl1))
+        for (index, invalid) in [(0, UInt8(0)), (4, 0), (4, 4), (5, 2), (5, 99)] {
+            var malformed = bytes
+            malformed[index] = invalid
+            #expect(throws: SwiftCryptError.malformedEnvelope) {
+                _ = try LabCipher.open(envelope: malformed, key: key)
             }
         }
-        let recipe = try LabRecipe(specification: "reverse")
-        let envelope = try LabCipher.seal(plaintext: [42], key: [UInt8](0..<16), recipe: recipe)
-        for malformed in [Array(envelope.prefix(5)), Array(envelope.prefix(20)), Array("SCE1".utf8) + Array(envelope.dropFirst(4))] {
+        for length in [0, 5, 20, 39] {
             #expect(throws: SwiftCryptError.malformedEnvelope) {
-                _ = try LabCipher.open(envelope: malformed, key: [UInt8](0..<16))
+                _ = try LabCipher.open(envelope: bytes.prefix(length), key: key)
             }
         }
     }

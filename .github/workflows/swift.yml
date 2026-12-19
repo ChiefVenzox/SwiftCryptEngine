@@ -44,3 +44,19 @@ jobs:
         run: |
           swift build --build-system native
           python3 Tests/CLISmoke.py "$(swift build --build-system native --show-bin-path)/swift-crypt"
+
+      - name: Check benchmark calculations and launcher
+        run: |
+          bash -n Benchmarks/Qwen25/run.sh
+          python3 -B -m unittest discover -s Benchmarks/Qwen25
+
+      - name: Test MLX Swift search, inference and local tokenization on CPU
+        env:
+          SPM_CUDA: "0"
+          OPENBLAS_NUM_THREADS: "2"
+        run: |
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y gfortran libopenblas-dev liblapacke-dev
+          swift test --build-system native --traits MLXText -c release -j 2
+          bin="$(swift build --build-system native --traits MLXText -c release --show-bin-path)/swift-crypt"
+          python3 Tests/CLISmoke.py "$bin" --text
+          "$bin" --benchmark

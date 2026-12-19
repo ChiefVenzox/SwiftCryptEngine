@@ -34,8 +34,6 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
     case malformedEnvelope
     /// Sealed vault envelope specifies an unsupported wire-format version.
     case unsupportedEnvelopeVersion(UInt8)
-    /// A lab recipe contains an unknown, repeated, or excessive transform.
-    case invalidLabRecipe
     /// Selected pre-encryption compression cannot encode this input within the supported limit.
     case invalidCompressionParameters
 
@@ -67,8 +65,6 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
             return "The encrypted envelope is malformed, truncated, or mode-mismatched."
         case .unsupportedEnvelopeVersion(let version):
             return "Unsupported CryptVault envelope wire version: \(version)."
-        case .invalidLabRecipe:
-            return "Invalid lab recipe: choose one to three distinct supported transforms."
         case .invalidCompressionParameters:
             return "Compression input is too large or cannot be encoded."
         }

@@ -33,16 +33,8 @@ struct PreEncryptionCompressionTests {
         }
     }
 
-    @Test("SCL1 and SCE1 stay the default wire formats")
+    @Test("SCE1 defaults to the uncompressed wire format")
     func defaultsRemainUncompressed() throws {
-        let labKey = [UInt8](0..<16)
-        let recipe = try LabRecipe(specification: "reverse")
-        let lab = try LabCipher.seal(plaintext: [1, 2, 3], key: labKey, recipe: recipe)
-        #expect(Array(lab.prefix(4)) == Array("SCL1".utf8))
-        let labOpened = try LabCipher.openWithMetadata(envelope: lab, key: labKey)
-        #expect(labOpened.plaintext == [1, 2, 3])
-        #expect(labOpened.compression == .none)
-
         let key = SymmetricKey(size: .bits256)
         let vault = try CryptVault.seal(plaintext: [1, 2, 3], using: key)
         #expect(vault[4] == CryptVault.currentVersion)
@@ -50,11 +42,9 @@ struct PreEncryptionCompressionTests {
         #expect(try CryptVault.open(envelope: vault, using: key) == [1, 2, 3])
     }
 
-    @Test("Huffman and LZW round-trip arbitrary bytes through both authenticated envelopes")
+    @Test("Huffman and LZW round-trip arbitrary bytes through authenticated SCE1 envelopes")
     func compressionRoundTrips() throws {
-        let labKey = [UInt8](0..<16)
         let vaultKey = SymmetricKey(size: .bits256)
-        let recipe = try LabRecipe(specification: "reverse,rotate1,triplet128")
         let messages: [[UInt8]] = [
             [],
             Array(0...255).map(UInt8.init),
@@ -62,18 +52,9 @@ struct PreEncryptionCompressionTests {
             Array("ğüşiöçİ 🔒\r\n".utf8),
         ]
         let repeated = messages[2]
-        let uncompressed = try LabCipher.seal(plaintext: repeated, key: labKey, recipe: recipe)
+        let uncompressed = try CryptVault.seal(plaintext: repeated, using: vaultKey)
         for mode in [CompressionMode.huffman, .lzw] {
             for message in messages {
-                let lab = try LabCipher.seal(
-                    plaintext: message, key: labKey, recipe: recipe,
-                    associatedData: [42], compression: mode
-                )
-                #expect(Array(lab.prefix(4)) == Array("SCL2".utf8))
-                let labOpened = try LabCipher.openWithMetadata(envelope: lab, key: labKey, associatedData: [42])
-                #expect(labOpened.plaintext == message)
-                #expect(labOpened.compression == mode)
-
                 let vault = try CryptVault.seal(
                     plaintext: message, using: vaultKey, associatedData: [42], compression: mode
                 )
@@ -81,7 +62,7 @@ struct PreEncryptionCompressionTests {
                 #expect(vault[6] == mode.rawValue)
                 #expect(try CryptVault.open(envelope: vault, using: vaultKey, associatedData: [42]) == message)
                 if message == repeated {
-                    #expect(lab.count < uncompressed.count)
+                    #expect(vault.count < uncompressed.count)
                 }
             }
         }
@@ -112,14 +93,6 @@ struct PreEncryptionCompressionTests {
 
     @Test("Compression selection is authenticated before decompression")
     func rejectsTampering() throws {
-        let recipe = try LabRecipe(specification: "reverse")
-        let labKey = [UInt8](0..<16)
-        var lab = try LabCipher.seal(plaintext: [4, 5, 6], key: labKey, recipe: recipe, compression: .huffman)
-        lab[6] = CompressionMode.lzw.rawValue
-        #expect(throws: SwiftCryptError.authenticationFailed) {
-            _ = try LabCipher.open(envelope: lab, key: labKey)
-        }
-
         let vaultKey = SymmetricKey(size: .bits256)
         var vault = try CryptVault.seal(plaintext: [4, 5, 6], using: vaultKey, compression: .huffman)
         vault[6] = CompressionMode.lzw.rawValue

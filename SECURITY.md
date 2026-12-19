@@ -27,8 +27,19 @@ especially when the issue also affects current code.
 
 ## System and Scope
 
-SwiftCryptEngine is a Swift package with a library and a local interactive CLI.
-Its modern cryptographic APIs include `CryptVault`, `AsconAEAD`, `SHA256`/HMAC,
+SwiftCryptEngine is a Swift package with a library and a local CLI. Embedding
+search runs locally with Swift or the optional MLX Swift dependency. Embeddings
+and search results can reveal information about source documents. Restrict
+access to inputs, output, row mappings and in-memory indexes. Limit matrix
+sizes and query workloads before accepting requests from other users.
+
+Generation loads local Safetensors, model configuration, tokenizer files and
+chat templates. Use checkpoints from trusted sources and verify their origin
+before use. The encrypted embedding cache does not cover these files, prompts,
+KV buffers or model outputs. Limit request sizes, context length and token
+budgets at the application boundary. Treat generated output as untrusted data.
+
+The package’s modern cryptographic APIs include `CryptVault`, `AsconAEAD`, `SHA256`/HMAC,
 `HKDF`, `PBKDF2`, key handling, and random byte generation. The package also
 contains Huffman and LZW compression and classical ciphers for education. It
 does not operate a hosted service, user accounts, or a network endpoint.
@@ -41,6 +52,10 @@ received from outside an application as untrusted.
 
 ## Security Properties to Preserve
 
+- Encrypted MLX caches use a dedicated Ascon-AEAD128 key. Authenticate the
+  cache and its model and corpus context before parsing Safetensors. Keep
+  the key separate from the cache. Encryption covers the stored matrix.
+  The application controls access to live tensors and document mappings.
 - `CryptVault` and `AsconAEAD` must reject invalid authentication tags,
   commitments, keys, nonces, or associated data without returning plaintext.
 - Envelope and compressed-data parsing must reject malformed or inconsistent
@@ -68,10 +83,9 @@ bugs with separate security impact remain in scope.
 Compression is not an encryption or authentication mechanism. Compressing
 secrets together with attacker-controlled text before encryption can expose
 information through output length; callers must avoid that pattern. The
-optional `SCE1` and `SCL2` pre-encryption compression paths are disabled by
-default and cap decompressed payloads at 1 MiB. Their ciphertext lengths are
-still observable. The standalone
-decompression APIs do not offer a universal decoded-size limit, so applications
+optional `SCE1` compression path is disabled by default. Both `SCE1` and
+the read-only `SCL2` decoder cap decompressed payloads at 1 MiB. Ciphertext
+lengths are still observable. The standalone decompression APIs do not offer a universal decoded-size limit, so applications
 handling untrusted compressed data need resource limits at their own boundary.
 Associated data is authenticated but not encrypted. The encryption APIs process
 complete values in memory and do not provide streaming file encryption.

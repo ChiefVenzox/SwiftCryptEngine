@@ -1,6 +1,4 @@
-import Foundation
-
-/// A bounded, reversible composition for experiments. These steps add no cryptographic strength.
+/// Authenticated metadata from an existing SCL1/SCL2 envelope.
 public struct LabRecipe: Sendable, Equatable, CustomStringConvertible {
     public enum Step: UInt8, CaseIterable, Sendable {
         case reverse = 1
@@ -18,51 +16,29 @@ public struct LabRecipe: Sendable, Equatable, CustomStringConvertible {
             case .triplet128: "triplet128"
             }
         }
-
-        fileprivate init?(name: String) {
-            guard let step = Self.allCases.first(where: { $0.name == name }) else { return nil }
-            self = step
-        }
     }
 
     public let steps: [Step]
 
-    public init(steps: [Step]) throws(SwiftCryptError) {
-        guard (1...3).contains(steps.count), Set(steps.map(\.rawValue)).count == steps.count else {
-            throw .invalidLabRecipe
-        }
+    fileprivate init?(steps: [Step]) {
+        guard (1...3).contains(steps.count), Set(steps).count == steps.count else { return nil }
         self.steps = steps
-    }
-
-    /// Strict comma-separated format also accepted from Foundation Models.
-    public init(specification: String) throws(SwiftCryptError) {
-        guard specification.utf8.count <= 64 else { throw .invalidLabRecipe }
-        let names = specification.split(separator: ",", omittingEmptySubsequences: false)
-        let parsed = names.compactMap { Step(name: String($0).trimmingCharacters(in: .whitespacesAndNewlines)) }
-        guard parsed.count == names.count else { throw .invalidLabRecipe }
-        try self.init(steps: parsed)
     }
 
     public var description: String { steps.map(\.name).joined(separator: ",") }
 
-    /// Applies the recipe in place. These reversible steps do not provide encryption.
-    public func encode(_ bytes: inout [UInt8]) {
-        for step in steps { Self.transform(&bytes, step: step, inverse: false) }
+    fileprivate func decode(_ bytes: inout [UInt8]) {
+        for step in steps.reversed() { Self.undo(&bytes, step: step) }
     }
 
-    /// Reverses the recipe in place, after the envelope has been authenticated.
-    public func decode(_ bytes: inout [UInt8]) {
-        for step in steps.reversed() { Self.transform(&bytes, step: step, inverse: true) }
-    }
-
-    private static func transform(_ bytes: inout [UInt8], step: Step, inverse: Bool) {
+    private static func undo(_ bytes: inout [UInt8], step: Step) {
         switch step {
         case .reverse:
             bytes.reverse()
         case .rotate1:
             for index in bytes.indices {
                 let byte = bytes[index]
-                bytes[index] = inverse ? (byte >> 1 | byte << 7) : (byte << 1 | byte >> 7)
+                bytes[index] = byte >> 1 | byte << 7
             }
         case .swapNibbles:
             for index in bytes.indices {
@@ -72,21 +48,13 @@ public struct LabRecipe: Sendable, Equatable, CustomStringConvertible {
         case .xorA5:
             for index in bytes.indices { bytes[index] ^= 0xA5 }
         case .triplet128:
-            LabTriplet128.transform(&bytes, inverse: inverse)
+            undoTriplets(&bytes)
         }
     }
-}
 
-/// A reversible 3-bit substitution over successive 128-bit windows.
-/// The lookup tables implement y = (5x + 5) mod 8 and its inverse.
-/// In particular, encoding 111 yields 000; decoding 000 yields 111.
-/// This is an experimental encoding step, not a cryptographic primitive.
-private enum LabTriplet128 {
-    private static let encodeTable: [UInt8] = [5, 2, 7, 4, 1, 6, 3, 0]
-    private static let decodeTable: [UInt8] = [7, 4, 1, 6, 3, 0, 5, 2]
-
-    static func transform(_ bytes: inout [UInt8], inverse: Bool) {
-        let table = inverse ? decodeTable : encodeTable
+    // Legacy byte layout uses groups of three bits restarted at each 16-byte boundary.
+    private static func undoTriplets(_ bytes: inout [UInt8]) {
+        let table: [UInt8] = [7, 4, 1, 6, 3, 0, 5, 2]
         var blockStart = 0
         while blockStart < bytes.count {
             let blockEnd = min(blockStart + 16, bytes.count)
@@ -109,33 +77,11 @@ private enum LabTriplet128 {
     }
 }
 
-/// Experimental SCL1 (uncompressed) or SCL2 (compressed) envelope.
-/// Uses Ascon-AEAD128 directly; it does not use SHA-256, HKDF, or prime-factor arithmetic.
-/// The recipe, compression mode, and caller AAD are authenticated before any plaintext is returned.
+/// Read-only migration support. Authenticates the legacy header and associated
+/// data before reversing any encoding or decompressing the payload.
 public enum LabCipher: Sendable {
     private static let legacyMagic: [UInt8] = Array("SCL1".utf8)
     private static let compressedMagic: [UInt8] = Array("SCL2".utf8)
-
-    public static func seal(
-        plaintext: some Collection<UInt8>,
-        key: some Collection<UInt8>,
-        recipe: LabRecipe,
-        associatedData: some Collection<UInt8> = [],
-        compression: CompressionMode = .none
-    ) throws(SwiftCryptError) -> [UInt8] {
-        var compressed = try PreEncryptionCompression.compress(Array(plaintext), mode: compression)
-        var header = (compression == .none ? legacyMagic : compressedMagic)
-            + [UInt8(recipe.steps.count)] + recipe.steps.map(\.rawValue)
-        if compression != .none { header.append(compression.rawValue) }
-        let aad = authenticatedData(header: header, context: Array(associatedData))
-        recipe.encode(&compressed)
-        let box = try AsconAEAD.seal(
-            plaintext: compressed,
-            key: key,
-            associatedData: aad
-        )
-        return header + box.combined
-    }
 
     public static func open(
         envelope: some Collection<UInt8>,
@@ -166,7 +112,7 @@ public enum LabCipher: Sendable {
         }
         let steps = bytes[5..<(5 + count)].compactMap(LabRecipe.Step.init(rawValue:))
         guard steps.count == count,
-              let recipe = try? LabRecipe(steps: steps) else { throw .malformedEnvelope }
+              let recipe = LabRecipe(steps: steps) else { throw .malformedEnvelope }
         let compression: CompressionMode
         if isCompressed {
             guard let selected = CompressionMode(rawValue: bytes[5 + count]), selected != .none else {

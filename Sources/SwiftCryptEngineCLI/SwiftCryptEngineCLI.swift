@@ -1,10 +1,6 @@
 import Foundation
 import SwiftCryptEngine
 
-#if canImport(FoundationModels) && os(macOS)
-import FoundationModels
-#endif
-
 #if canImport(Darwin)
 import Darwin
 #elseif canImport(Glibc)
@@ -19,32 +15,49 @@ import CRT
 struct SwiftCryptEngineCLI {
     static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
-        if let flag = arguments.first {
-            guard arguments.count == 1 else {
-                usageError("Expected exactly one option.")
-            }
+        guard let flag = arguments.first else {
+            runInteractiveLoop()
+            return
+        }
+        let generate = flag == "--generate" || flag == "--benchmark-generation"
+        let validCount = generate ? arguments.count == 2 :
+            arguments.count == 1 || (flag == "--search" && arguments.count == 2)
+        guard validCount else {
+            usageError("Unexpected arguments.")
+        }
+
+        do {
             switch flag {
             case "--version", "-v":
                 print("SwiftCryptEngine v\(SwiftCryptEngine.version) (Swift 6.4)")
-                return
             case "--help", "-h":
                 printHelp()
-                return
+            case "--search":
+                try SearchCommand.search(backend: arguments.dropFirst().first)
+            case "--generate", "--benchmark-generation":
+                #if MLXBackend
+                try await GenerationCommand.run(path: arguments[1], benchmark: flag == "--benchmark-generation")
+                #else
+                usageError("Generation requires the MLXBackend or MLXText package trait.")
+                #endif
+            case "--benchmark":
+                try SearchCommand.benchmark()
             case "--demo":
                 if !runAutomatedDemo() {
                     FileHandle.standardError.write(Data("Demo verification failed.\n".utf8))
                     exit(1)
                 }
-                return
-            case "--lab":
-                await runLab()
-                return
+            case "--open-legacy":
+                try openLegacyEnvelope()
             default:
                 usageError("Unknown option: \(flag)")
             }
+        } catch let error as InputError {
+            usageError(error.message)
+        } catch {
+            FileHandle.standardError.write(Data("\(flag) failed: \(error)\n".utf8))
+            exit(1)
         }
-
-        runInteractiveLoop()
     }
 
     private static func flushOutput() {
@@ -90,127 +103,47 @@ struct SwiftCryptEngineCLI {
 
     private static func printHelp() {
         print("""
-        SwiftCryptEngine v\(SwiftCryptEngine.version) — Pure-Swift AEAD Cryptography & Compression Engine
+        SwiftCryptEngine v\(SwiftCryptEngine.version) — Local inference, embedding search, encryption and compression
 
         USAGE:
-          swift-crypt          Launch the interactive CLI sandbox
-          swift-crypt --demo   Run an automated showcase of all algorithms
-          swift-crypt --lab    Try authenticated experimental cipher recipes
-          swift-crypt --help   Show this help message
-          swift-crypt --version  Print package version
+          swift-crypt                    Interactive encryption and compression demos
+          swift-crypt --search [swift|mlx]  Read JSON from stdin and return cosine matches
+          swift-crypt --generate DIR     Generate from local weights and stdin JSON
+          swift-crypt --benchmark-generation DIR  Time five warm generation runs
+          swift-crypt --benchmark        Measure search on each compiled backend
+          swift-crypt --open-legacy      Read an existing SCL1/SCL2 envelope
+          swift-crypt --demo             Run verification examples
+          swift-crypt --help             Show this help message
+          swift-crypt --version          Print package version
 
-        From this checkout, use: swift run swift-crypt [option]
+        Example input for --generate (MLXText) or token IDs (MLXBackend)
+          {"prompt":"Hello","maxTokens":32,"device":"auto"}
+          {"tokenIDs":[1,42],"maxTokens":32}
+
+        Example input for --search
+          {"documents":[[1,0],[0,1]],"queries":[[1,1]],"k":1}
         """)
     }
 
-    // MARK: - Experimental lab
-
-    private static func runLab() async {
-        print("Experimental SCL1/SCL2 lab — Ascon-AEAD128 with reversible recipe steps.")
-        print("Recipes add no proven security. Foundation Models chooses steps only; never enter secrets into its prompt.")
-        print("Compression defaults to none. Lengths can reveal secrets when mixed with attacker-controlled text.")
-        while true {
-            guard let choice = promptTrimmed("\n1. Encrypt  2. Decrypt  0. Exit\n> ") else { return }
-            switch choice {
-            case "0": return
-            case "1": await runLabSeal()
-            case "2": runLabOpen()
-            default: print("Choose 0, 1, or 2.")
-            }
-        }
-    }
-
-    private static func runLabSeal() async {
-        guard let plaintext = prompt("Plaintext: "),
-              let context = prompt("Associated data / context (optional): "),
-              let source = promptTrimmed("Recipe source [model/manual] (default: model): ") else { return }
-
-        let recipe: LabRecipe
-        if source.isEmpty || source == "model" {
-            guard let idea = prompt("Describe the variation (no plaintext or keys): ") else { return }
-            if let generated = await modelRecipe(idea: idea) {
-                recipe = generated
-                print("Model recipe: \(recipe)")
-            } else {
-                print("Foundation Models is unavailable or returned an invalid recipe. Enter a manual recipe.")
-                guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5,triplet128): "),
-                      let parsed = try? LabRecipe(specification: manual) else {
-                    print("Invalid recipe.")
-                    return
-                }
-                recipe = parsed
-            }
-        } else if source == "manual" {
-            guard let manual = prompt("Recipe (1-3 distinct: reverse,rotate1,swap-nibbles,xor-a5,triplet128): "),
-                  let parsed = try? LabRecipe(specification: manual) else {
-                print("Invalid recipe.")
-                return
-            }
-            recipe = parsed
-        } else {
-            print("Choose model or manual.")
-            return
-        }
-
-        guard let compressionInput = promptTrimmed("Compression [none/huffman/lzw] (default: none): ") else { return }
-        guard let compression = parseCompression(compressionInput) else {
-            print("Invalid compression. Choose none, huffman, or lzw.")
-            return
-        }
-        guard let keyInput = promptSecret("128-bit key as 32 hex characters (blank = generate): ") else { return }
-        do {
-            let key = try labKey(hex: keyInput, allowGeneration: true)
-            let envelope = try LabCipher.seal(
-                plaintext: plaintext.utf8,
-                key: key.withUnsafeBytes { $0 },
-                recipe: recipe,
-                associatedData: context.utf8,
-                compression: compression
-            )
-            print("Recipe: \(recipe)")
-            print("Compression: \(compression.name)")
-            let format = compression == .none ? "SCL1" : "SCL2"
-            print("\(format) envelope (Base64): \(Data(envelope).base64EncodedString())")
-            if keyInput.isEmpty {
-                print("Generated key (save privately): \(key.exportHex())")
-            }
-        } catch {
-            print("Lab encryption failed: \(error)")
-        }
-    }
-
-    private static func runLabOpen() {
-        guard let encoded = prompt("Lab envelope (Base64): "),
+    private static func openLegacyEnvelope() throws {
+        guard let encoded = prompt("Legacy envelope (Base64): "),
               let keyInput = promptSecret("128-bit key as 32 hex characters: "),
-              let context = prompt("Associated data / context: ") else { return }
+              let context = prompt("Associated data / context: ") else {
+            usageError("Missing envelope, key or context.")
+        }
         guard let envelope = Data(base64Encoded: encoded) else {
-            print("Invalid Base64 envelope.")
-            return
+            throw SwiftCryptError.invalidBase64
         }
-        do {
-            let key = try labKey(hex: keyInput, allowGeneration: false)
-            let opened = try LabCipher.openWithMetadata(
-                envelope: envelope, key: key.withUnsafeBytes { $0 }, associatedData: context.utf8
-            )
-            guard let plaintext = String(bytes: opened.plaintext, encoding: .utf8) else {
-                print("Authenticated payload is not UTF-8 text.")
-                return
-            }
-            print("Authenticated recipe: \(opened.recipe)")
-            print("Authenticated compression: \(opened.compression.name)")
-            print("Plaintext: \(plaintext)")
-        } catch {
-            print("Lab decryption failed: \(error)")
+        let key = try SymmetricKey(hex: keyInput)
+        let opened = try key.withUnsafeBytes {
+            try LabCipher.openWithMetadata(envelope: envelope, key: $0, associatedData: context.utf8)
         }
-    }
-
-    private static func labKey(hex: String, allowGeneration: Bool) throws -> SymmetricKey {
-        if hex.isEmpty && allowGeneration { return SymmetricKey(size: .bits128) }
-        let key = try SymmetricKey(hex: hex)
-        guard key.byteCount == AsconAEAD.keyByteCount else {
-            throw SwiftCryptError.invalidKeyLength(expected: AsconAEAD.keyByteCount, actual: key.byteCount)
+        guard let plaintext = String(bytes: opened.plaintext, encoding: .utf8) else {
+            throw SwiftCryptError.invalidUTF8Data
         }
-        return key
+        print("Authenticated recipe: \(opened.recipe)")
+        print("Authenticated compression: \(opened.compression.name)")
+        print("Plaintext: \(plaintext)")
     }
 
     private static func parseCompression(_ input: String) -> CompressionMode? {
@@ -220,22 +153,6 @@ struct SwiftCryptEngineCLI {
         case "lzw": .lzw
         default: nil
         }
-    }
-
-    private static func modelRecipe(idea: String) async -> LabRecipe? {
-        #if canImport(FoundationModels) && os(macOS)
-        if #available(macOS 26.0, *) {
-            guard case .available = SystemLanguageModel.default.availability else { return nil }
-            let session = LanguageModelSession(instructions: """
-                Design an experimental reversible byte transformation recipe. Reply with ONLY one
-                comma-separated list of 1 to 3 DISTINCT names from: reverse, rotate1,
-                swap-nibbles, xor-a5, triplet128. Do not include prose, code, or cryptographic claims.
-                """)
-            guard let response = try? await session.respond(to: idea) else { return nil }
-            return try? LabRecipe(specification: response.content)
-        }
-        #endif
-        return nil
     }
 
     private static let usesColor: Bool = {
@@ -266,7 +183,7 @@ struct SwiftCryptEngineCLI {
         print(styled("╭\(horizontal)╮", as: "36"))
         row("")
         row("SWIFTCRYPTENGINE  v\(SwiftCryptEngine.version)", color: "1")
-        row("Explore cryptography and lossless compression")
+        row("Embedding search via --search and --benchmark")
         row("")
         print(styled("╰\(horizontal)╯", as: "36"))
     }
@@ -283,14 +200,9 @@ struct SwiftCryptEngineCLI {
         printMenuItem(2, "Ascon-AEAD128", "Authenticated encryption")
         printMenuItem(3, "SHA-256 / HMAC / HKDF", "Hashing and key derivation")
 
-        print("\n  \(styled("CLASSICAL CIPHERS", as: "1;36"))")
-        printMenuItem(4, "Caesar Cipher", "Alphabet shift")
-        printMenuItem(5, "Vigenère Cipher", "Keyword substitution")
-        printMenuItem(6, "XOR Cipher", "Repeating key")
-
         print("\n  \(styled("COMPRESSION", as: "1;36"))")
-        printMenuItem(7, "Huffman Coding", "Prefix codes")
-        printMenuItem(8, "LZW Compression", "Dictionary codes")
+        printMenuItem(4, "Huffman Coding", "Prefix codes")
+        printMenuItem(5, "LZW Compression", "Dictionary codes")
         print("\n  \(styled("00", as: "1;36"))  Exit")
     }
 
@@ -300,14 +212,14 @@ struct SwiftCryptEngineCLI {
         while true {
             printMenu()
 
-            guard let rawChoice = prompt("\n  Choose a module [0-8] > ") else {
+            guard let rawChoice = prompt("\n  Choose a module [0-5] > ") else {
                 print("\nEnd of input detected. Exiting SwiftCryptEngine.")
                 break
             }
 
             let trimmedChoice = rawChoice.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let option = Int(trimmedChoice) else {
-                print("Invalid input. Please enter a number between 0 and 8.")
+                print("Invalid input. Please enter a number between 0 and 5.")
                 continue
             }
 
@@ -316,8 +228,8 @@ struct SwiftCryptEngineCLI {
                 break
             }
 
-            guard (1...8).contains(option) else {
-                print("Invalid option '\(option)'. Please choose between 0 and 8.")
+            guard (1...5).contains(option) else {
+                print("Invalid option '\(option)'. Please choose between 0 and 5.")
                 continue
             }
 
@@ -361,41 +273,8 @@ struct SwiftCryptEngineCLI {
                 let hmacKey = hmacKeyInput.isEmpty ? "SWIFT-KEY" : hmacKeyInput
                 demoSHA256AndKDF(text: text, secretKey: hmacKey)
             case 4:
-                guard let shiftInput = promptTrimmed("Enter integer shift [default: 3]: ") else {
-                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
-                    return
-                }
-                let shift: Int
-                if shiftInput.isEmpty {
-                    shift = 3
-                } else if let parsedShift = Int(shiftInput) {
-                    shift = parsedShift
-                } else {
-                    print("Invalid shift. Please enter an integer.")
-                    continue
-                }
-                demoCaesar(text: text, shift: shift)
-            case 5:
-                guard let keywordInput = promptTrimmed("Enter alphabetic keyword [default: SWIFT]: ") else {
-                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
-                    return
-                }
-                let keyword = keywordInput.isEmpty ? "SWIFT" : keywordInput
-                guard keyword.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else {
-                    print("Invalid keyword. Use only ASCII letters (A-Z).")
-                    continue
-                }
-                demoVigenere(text: text, keyword: keyword)
-            case 6:
-                guard let keyInput = promptSecret("Enter secret key [default: SECRET]: ") else {
-                    print("\nEnd of input detected. Exiting SwiftCryptEngine.")
-                    return
-                }
-                let key = keyInput.isEmpty ? "SECRET" : keyInput
-                demoXOR(text: text, key: key)
-            case 7:
                 demoHuffman(text: text)
-            case 8:
+            case 5:
                 demoLZW(text: text)
             default:
                 break
@@ -407,14 +286,12 @@ struct SwiftCryptEngineCLI {
         print("=======================================================")
         print("  SwiftCryptEngine v\(SwiftCryptEngine.version) — Automated Showcase")
         print("=======================================================")
-        let sample = "Swift 6.4 Duplex Sponge & Key-Committing Vault! 🔒"
+        let sample = "Local AI document example"
         let results = [
             demoCryptVault(text: sample, passphrase: nil, aad: "tenant:prod-vault"),
             demoAsconAEAD(text: sample, aad: "nist:sp800-232"),
             demoSHA256AndKDF(text: sample, secretKey: "MASTER-SECRET"),
-            demoCaesar(text: sample, shift: 7),
-            demoVigenere(text: sample, keyword: "SWIFT"),
-            demoXOR(text: sample, key: "SECRET-KEY"),
+            SearchCommand.demo(),
             demoHuffman(text: "the quick brown fox jumps over the lazy dog — the quick brown fox!"),
             demoLZW(text: "TOBEORNOTTOBEORTOBEORNOT — Merhaba Dünya 🔒"),
         ]
@@ -430,7 +307,7 @@ struct SwiftCryptEngineCLI {
         aad: String,
         compression: CompressionMode = .none
     ) -> Bool {
-        print("\n--- CryptVault (SCE1 256-Bit Key-Committing Envelope) ---")
+        print("\n--- CryptVault (experimental SCE1 envelope) ---")
         print("Plaintext       : \(text)")
         print("Associated Data : \(aad)")
         print("Compression     : \(compression.name)")
@@ -482,7 +359,7 @@ struct SwiftCryptEngineCLI {
 
     @discardableResult
     private static func demoAsconAEAD(text: String, aad: String) -> Bool {
-        print("\n--- Ascon-AEAD128 (NIST SP 800-232 MonkeyDuplex Sponge) ---")
+        print("\n--- Ascon-AEAD128 (NIST SP 800-232) ---")
         let key = SymmetricKey(size: .bits128)
         print("Plaintext       : \(text)")
         print("Associated Data : \(aad)")
@@ -536,51 +413,7 @@ struct SwiftCryptEngineCLI {
         return derivedSubkey != nil
     }
 
-    // MARK: - Classical Cipher & Compression Demonstrations
-
-    @discardableResult
-    private static func demoCaesar(text: String, shift: Int) -> Bool {
-        print("\n--- Caesar Cipher ---")
-        print("Original Text : \(text)")
-        print("Shift Value   : \(shift)")
-        let encrypted = CaesarCipher.encrypt(text, shift: shift)
-        let decrypted = CaesarCipher.decrypt(encrypted, shift: shift)
-        print("Encrypted     : \(encrypted)")
-        print("Decrypted     : \(decrypted)")
-        print("Verification  : \(decrypted == text ? "✓ Lossless round-trip" : "✗ Mismatch")")
-        print("---------------------")
-        return decrypted == text
-    }
-
-    @discardableResult
-    private static func demoVigenere(text: String, keyword: String) -> Bool {
-        print("\n--- Vigenère Cipher ---")
-        print("Original Text : \(text)")
-        print("Keyword       : <redacted>")
-        let encrypted = VigenereCipher.encrypt(text, keyword: keyword)
-        let decrypted = VigenereCipher.decrypt(encrypted, keyword: keyword)
-        print("Encrypted     : \(encrypted)")
-        print("Decrypted     : \(decrypted)")
-        print("Verification  : \(decrypted == text ? "✓ Lossless round-trip" : "✗ Mismatch")")
-        print("-----------------------")
-        return decrypted == text
-    }
-
-    @discardableResult
-    private static func demoXOR(text: String, key: String) -> Bool {
-        print("\n--- XOR Cipher ---")
-        print("Original Text      : \(text)")
-        print("Secret Key         : <redacted>")
-        let base64Cipher = XORCipher.encryptToBase64(text, key: key)
-        let hexCipher = XORCipher.encryptToHex(text, key: key)
-        let decrypted = XORCipher.decryptFromBase64(base64Cipher, key: key)
-        print("Encrypted (Base64) : \(base64Cipher)")
-        print("Encrypted (Hex)    : \(hexCipher)")
-        print("Decrypted          : \(decrypted ?? "<decryption failed>")")
-        print("Verification       : \(decrypted == text ? "✓ Lossless round-trip" : "✗ Mismatch")")
-        print("------------------")
-        return decrypted == text
-    }
+    // MARK: - Compression demonstrations
 
     @discardableResult
     private static func demoHuffman(text: String) -> Bool {

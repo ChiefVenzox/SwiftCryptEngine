@@ -6,15 +6,191 @@
 [![Swift CI](https://github.com/ChiefVenzox/SwiftCryptEngine/actions/workflows/swift.yml/badge.svg)](https://github.com/ChiefVenzox/SwiftCryptEngine/actions/workflows/swift.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**SwiftCryptEngine** is a zero-dependency, pure-Swift package for cryptography, lossless compression, and interactive demonstrations. The README separates three areas:
+**SwiftCryptEngine** runs local language model inference and embedding search with [MLX Swift](https://github.com/ml-explore/mlx-swift). The optional [Apple silicon example](#local-generation-on-apple-silicon) uses Metal for token generation. The default Swift build includes portable vector search, [authenticated encryption and lossless compression](#library) without external packages.
 
-| Area | Contents |
-| :--- | :--- |
-| [Library](#library) | Ascon-AEAD128, SHA-256/HMAC, HKDF, PBKDF2, key handling, Huffman, and LZW. |
-| [Experimental Lab](#experimental-lab) | `CryptVault`/`SCE1` and the `--lab`/`SCL1`/`SCL2` recipe sandbox. `SCE1` is **experimental, not independently audited**. |
-| [Learning Demos](#learning-demos) | Classical ciphers and the interactive `swift-crypt` showcase. |
+Use your own encoder for document and query embeddings. Keep the same encoder version and pooling policy, and map document IDs to input rows. The decoder loads existing local checkpoints. It does not download or train models.
 
-The [cryptographic research notes](docs/CRYPTOGRAPHIC_RESEARCH.md) discuss the designs and implementation. They are not an independent security audit.
+## Quick start
+
+Use Swift 6.4 or later. The portable package targets Linux, macOS 14+, iOS 17+, tvOS 17+, watchOS 10+ and visionOS 1+.
+
+```bash
+swift build -c release
+swift test
+echo '{"documents":[[1,0],[0,2],[-1,0]],"queries":[[0,1],[-1,0]],"k":2}' |
+  swift run -c release swift-crypt --search
+swift run -c release swift-crypt --benchmark
+```
+
+The JSON response identifies the backend and device. The first query below selects document 1 and the second selects document 2.
+
+```json
+{
+  "backend": "swift",
+  "device": "cpu",
+  "matches": [
+    [{"index":1,"score":1},{"index":0,"score":0}],
+    [{"index":2,"score":1},{"index":1,"score":0}]
+  ]
+}
+```
+
+`--search` reads one JSON object from stdin. It uses MLX when built with the `MLXBackend` trait, otherwise Swift. Specify `--search swift` or `--search mlx` to require a backend. An unavailable backend or invalid request exits with a nonzero status. CLI limits are 64 MiB of JSON and one million returned matches. The CLI constructs a fresh index per invocation. Use the library to reuse it across requests.
+
+## Local generation on Apple silicon
+
+Use Swift 6.4+, Xcode with the Metal toolchain and an Apple silicon Mac running macOS 14+. The [MetalRunner example](Examples/MetalRunner) enables the `MLXText` package trait. Use Xcode or `xcodebuild` to compile and bundle MLX's Metal shaders. Plain `swift run` cannot build the shaders. An initial build fetches package dependencies. All inference uses local files.
+
+### Qwen2.5 4-bit benchmark against MLX-LM
+
+Run the [Apple silicon benchmark](Benchmarks/Qwen25/README.md) with an arm64 Python 3.12 environment and Xcode. The launcher installs the Python dependencies in an isolated environment, builds the Swift runner in Release mode and downloads a pinned 880 MB Qwen2.5-1.5B-Instruct-4bit snapshot on first use. Both engines run greedily on Metal with the same token IDs and native checkpoint precision. Results include the median decode rate, first-token latency, output equality and a signed gain percentage for matching outputs.
+
+```bash
+bash Benchmarks/Qwen25/run.sh
+```
+
+### Metal smoke test and KV cache comparison
+
+From the repository root, build the runner, verify a known continuation on Metal and run both Metal and CPU comparisons with the included [TinyQwen fixture](Tests/Fixtures/TinyQwen).
+
+```bash
+bash Examples/MetalRunner/check-metal.sh
+```
+
+The first prompt should produce ` Silicon üzerinde MLX ile token üretimi.`. The runner requires Metal by default. It keeps the model loaded, processes each input line independently, and writes timing data to stderr. Use `--cpu` to select the CPU explicitly. Replace the fixture directory with your own compatible checkpoint and pass `--chat` for instruction-tuned models with a chat template.
+
+```bash
+runner="$PWD/.build/metal/Build/Products/Release/MetalRunner"
+printf 'Apple\nSwift\n' | "$runner" Tests/Fixtures/TinyQwen
+printf 'Bir KV önbelleği nasıl çalışır?\n' | "$runner" "$HOME/Models/Qwen2.5-0.5B-Instruct-4bit" --chat
+```
+
+`--compare` times greedy generation of up to 64 tokens with and without reusing the KV cache. The baseline starts a fresh one-token request for each growing prefix. Both paths include cache allocation and stop at EOS. After a warm-up the runner alternates the order, verifies identical output IDs and prints median total latency over five runs. A near-tie can change token selection between floating-point executions. Compare on your target model, prompt lengths and hardware. The tiny fixture checks correctness and has very different timing characteristics from a production model.
+
+### Model files and limits
+
+- Use a trusted local directory with `config.json` and `model.safetensors` or `model-*.safetensors` shards. Text mode also requires `tokenizer.json` and `tokenizer_config.json`. The optional `generation_config.json` can override `eos_token_id` with an integer or a list.
+- The decoder supports standard Qwen2 and Qwen2.5 (`model_type=qwen2`) and bias-free Llama (`model_type=llama`) with full causal attention, SiLU, RMSNorm and unscaled, nontraditional RoPE. Sliding windows, scaled RoPE, MoE and Qwen3 are outside this subset.
+- By default dense FP16, BF16 and FP32 weights run as FP16 on Metal or FP32 on CPU. The Metal benchmark preserves native precision with `useCheckpointPrecision: true`. MLX affine 4-bit and 8-bit matrices use packed UInt32 weights, scales and biases. The `quantization` object must specify `bits` and `group_size` (32, 64 or 128). GGUF, GPTQ and AWQ files require conversion before use.
+- Budget memory for weights, workspace and the request's KV cache. The cache uses approximately `2 × layers × KV heads × head width × allocated tokens × bytes per element` bytes. It starts at up to 256 tokens and grows geometrically within the requested length. Chunking bounds prefill work per step. The full cache still grows with context.
+
+### Reuse the model from Swift
+
+Enable `.package(path: "../SwiftCryptEngine", traits: ["MLXText"])` in the consuming package and depend on its `SwiftCryptEngine` product. If you already have token IDs, `MLXBackend` alone is sufficient. Keep the model on one actor, off the UI thread. Loading, prefill and generation are synchronous operations.
+
+```swift
+import Foundation
+import SwiftCryptEngine
+
+func complete(directory: URL, prompt: String) async throws -> String {
+    let tokenizer = try await MLXTextTokenizer(directory: directory)
+    let model = try MLXLanguageModel(directory: directory, device: .metal)
+    let ids = try tokenizer.encode(prompt, chat: true)
+    let result = try model.generate(tokenIDs: ids, maxTokens: 128, prefillChunkSize: 512) { id in
+        print(id)  // Receive one token ID at a time. Throw to cancel.
+    }
+    return tokenizer.decode(result.tokenIDs)
+}
+```
+
+Keep the tokenizer and model between calls. Each `generate` starts a fresh request. Loading merges Q/K/V and gate/up projection rows once. Metal uses MLXFast RMSNorm, RoPE and scaled dot-product attention with shared KV heads. Packed weights stay quantized during matrix multiplication. Only selected embedding rows are unpacked. Prefill projects just the final hidden row to vocabulary logits. During decode MLX schedules up to one step ahead and only reads the sampled token ID back into Swift. An extra queued step may finish after a stop token or cancellation and is discarded before returning.
+
+### JSON CLI and measurements
+
+Use the [Linux build instructions](#linux-cpu-and-benchmarks) below to set `bin` for the following commands.
+
+```bash
+model=Tests/Fixtures/TinyQwen
+echo '{"prompt":"Apple","maxTokens":32,"device":"cpu"}' | "$bin" --generate "$model"
+echo '{"tokenIDs":[321,81,274],"maxTokens":32}' | "$bin" --generate "$model"
+echo '{"prompt":"Apple","maxTokens":32}' | "$bin" --benchmark-generation "$model"
+```
+
+Supply exactly one of `prompt` or `tokenIDs`. Optional fields are `chat` (text only, default false), `device` (`auto`, `cpu` or `metal`), `maxTokens` (default 128), `prefillChunkSize` (1–2048, default 512), `temperature` (zero for greedy, positive for categorical sampling) and `stopIDs` (extra stopping tokens). Automatic selection uses Metal on supported Apple silicon devices and CPU elsewhere. An explicit Metal request fails if unavailable. The prompt plus output budget must fit the configured context. Stop IDs are excluded from output.
+
+The response includes generation metadata, output IDs, the resolved device and, for a text prompt, decoded text. Time to first token includes KV allocation and prefill. Decode throughput counts tokens after the first and is omitted for fewer than two output tokens. Both metrics exclude loading, tokenization and text decoding. A slow token callback can affect throughput. The benchmark requires greedy decoding, warms up once, checks the output IDs of five more runs and reports medians.
+
+## Reusable embedding index
+
+```swift
+import SwiftCryptEngine
+
+let documents: [[Float]] = [[1, 0], [0, 2], [-1, 0]]
+let index = try EmbeddingIndex(documents: documents)
+let hits = try index.search(queries: [[0, 1], [-1, 0]], k: 2)
+let more = try index.search(queries: [[1, 1]], k: 1)
+```
+
+- Both [EmbeddingIndex](Sources/SwiftCryptEngine/EmbeddingIndex.swift) and [MLXEmbeddingIndex](Sources/SwiftCryptEngine/MLXEmbeddingIndex.swift) implement `EmbeddingSearch`. Pass rectangular, nonempty matrices of shape `[rows, dimensions]`. Each row must have a finite, nonzero norm. Query width must match document width. Choose `1...index.count` for `k`.
+- Results follow query order. Matches are sorted by descending cosine similarity, with smaller zero-based row indices first for exact ties. Float32 rounding can change nearly tied results across devices.
+- Documents are normalized once. Swift uses contiguous SIMD dot products. MLX scores up to 32 queries against 32,768 documents per block. Each Float32 score block occupies at most 4 MiB, excluding model, inputs, MLX workspace and results. The host retains the best `k` matches per query in a heap.
+- Both perform an exhaustive search. Time grows with the number of queries, documents and dimensions. Plan for `4 × documentCount × dimensions` bytes for the index alone. For large query streams, send batches and consume their results incrementally.
+
+## MLX integration
+
+### Apple silicon
+
+In a Swift 6.4 package that uses the local checkout, enable the trait and import MLX in the target that supplies tensors. The following manifest entries assume adjacent project directories.
+
+```swift
+dependencies: [
+    .package(path: "../SwiftCryptEngine", traits: ["MLXBackend"]),
+    .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.33.1", traits: [])
+],
+targets: [
+    .target(name: "YourTarget", dependencies: [
+        .product(name: "SwiftCryptEngine", package: "SwiftCryptEngine"),
+        .product(name: "MLX", package: "mlx-swift")
+    ])
+]
+```
+
+Build the consuming app with Xcode or `xcodebuild` so MLX's Metal shaders are compiled and bundled. See the [MLX build instructions](https://github.com/ml-explore/mlx-swift/tree/0.33.1#installation). Use a supported MLX platform, such as macOS 14+ on Apple silicon. Keep the index on your model's actor. It uses the current MLX device and accepts Float16, BFloat16 and Float32 tensors. Normalization and scoring use Float32.
+
+```swift
+import MLX
+import SwiftCryptEngine
+
+// In an app, pass the encoder's pooled outputs directly.
+let documents = MLXArray([Float(1), 0, 0, 2, -1, 0], [3, 2])
+let queries = MLXArray([Float(0), 1, -1, 0], [2, 2])
+let index = try MLXEmbeddingIndex(documents: documents)
+let hits = try index.search(queries: queries, k: 2)
+```
+
+### Encrypted MLX cache
+
+Save the normalized matrix as an authenticated, encrypted Safetensors payload. Use a dedicated 128-bit key from secure storage and supply the same context when reopening. Change the context whenever the model, pooling settings or ordered document collection changes.
+
+```swift
+let key = SymmetricKey(size: .bits128) // Persist separately in secure storage.
+let context = "encoder-v1/mean/corpus-revision-7"
+let box = try index.seal(using: key, context: context)
+let storedBytes = box.combined
+
+let restored = try MLXEmbeddingIndex(
+    opening: AsconAEAD.SealedBox(combined: storedBytes),
+    using: key, context: context
+)
+let nextHits = try restored.search(queries: queries, k: 2)
+```
+
+The cache contains only vectors. Preserve row-to-document mappings separately. Authentication runs before Safetensors parsing. Saving and loading process complete buffers in memory and can require several times the index size. An open index contains plaintext embeddings.
+
+### Linux CPU and benchmarks
+
+The default build skips MLX. For MLX on Ubuntu install `gfortran`, `libopenblas-dev` and `liblapacke-dev`. Disable the upstream CUDA build for CPU-only hosts.
+
+```bash
+export SPM_CUDA=0
+export OPENBLAS_NUM_THREADS=4
+swift test --build-system native -c release --traits MLXText
+bin="$(swift build --build-system native -c release --traits MLXText --show-bin-path)/swift-crypt"
+python3 Tests/CLISmoke.py "$bin" --text
+"$bin" --benchmark
+```
+
+The search benchmark uses 8,192 synthetic 384-dimensional documents, `k=5`, and batches of 1 and 32 queries. It prints index construction separately, verifies a warm-up, then reports median batch latency and throughput over seven completed searches. Measurements include query preparation, MLX evaluation and host ranking. They exclude input generation, JSON, model inference and cache I/O. Swift uses one thread for search. Compare MLX with one and several BLAS threads, and measure on your target device before choosing a backend. For a single query the overhead of MLX can outweigh its benefits.
 
 ## Library
 
@@ -52,7 +228,7 @@ let subkey = try HKDF.deriveKey(
 - **[`HuffmanCoding` and `HuffmanArchive`](Sources/SwiftCryptEngine/HuffmanCoding.swift):** Deterministic Huffman prefix coding and self-contained bit-packed archives.
 - **[`LZW`](Sources/SwiftCryptEngine/LZW.swift):** UTF-8 byte-level dictionary compression.
 
-Both codecs can also be selected explicitly before encryption in the Experimental Lab. The default is `none`.
+Both codecs can also be selected explicitly before encryption with `CryptVault`. The default is `none`.
 
 ```swift
 let archive = HuffmanCoding.compressToArchive("the quick brown fox")
@@ -64,9 +240,7 @@ let restored = try LZW.decompressThrowing(codes)
 
 Compression does not encrypt or authenticate data. Avoid compressing secrets together with attacker-controlled text before encryption because ciphertext length can reveal information.
 
-## Experimental Lab
-
-### `CryptVault` / `SCE1`
+### Experimental `CryptVault` / `SCE1`
 
 **`SCE1` is experimental, not independently audited.** `CryptVault` combines a 256-bit master key or a PBKDF2-stretched passphrase with HKDF-SHA256 and Ascon-AEAD128. Its envelope stores parameters needed for opening and authenticates the header and caller-supplied associated data. Its key-commitment design and security claims have not been independently validated; passing the test vectors is not a security proof.
 
@@ -104,92 +278,17 @@ Passphrase mode is also available through `CryptVault.sealToBase64(_:passphrase:
 
 Compression is opt-in for both key and passphrase sealing: pass `compression: .huffman` or `.lzw` to `seal` or `sealToBase64`. Omit the argument for `.none`. Uncompressed envelopes retain `SCE1` wire version 1; compressed envelopes use version 2 with the compression choice authenticated in the header. `open` detects the version and decompresses only after authentication, so existing version 1 envelopes remain readable.
 
-### `--lab` / `SCL1`
+Compressed envelopes have a 1 MiB plaintext limit. Keep secrets separate from attacker-controlled text and remember that compression may increase payload size.
 
-The `swift-crypt --lab` command can compress bytes with Huffman or LZW, compose one to three reversible byte transforms (`reverse`, `rotate1`, `swap-nibbles`, `xor-a5`, `triplet128`), then encrypt with Ascon-AEAD128. Compression defaults to `none`. Uncompressed messages keep the `SCL1` format; compressed messages use `SCL2`, which authenticates the compression choice alongside the recipe and supplied associated data. Opening detects the format and decompresses only after authentication. It requires the same 128-bit key and associated data.
+## Migration and CLI
 
-`triplet128` divides bytes into independent 16-byte (128-bit) windows, reads each window as most-significant-bit-first 3-bit values, and substitutes `y = (5x + 5) mod 8`. The inverse table recovers `x`, so `111` encodes as `000` and `000` decodes as `111`. Any trailing bits that do not form a full triplet stay unchanged. The recipe engine runs its encode and decode steps in place, avoiding an extra full-byte-array allocation for each step. This is a reversible encoding example; the 128-bit window size does not imply 128-bit security. Ascon-AEAD128 supplies the authenticated encryption.
+The Foundation Models recipe generator, `--lab`, recipe construction and encoding, and `LabCipher.seal` have been removed. Existing SCL1/SCL2 payloads remain readable via `LabCipher.open` and `LabCipher.openWithMetadata`. To recover a text envelope, run `swift run swift-crypt --open-legacy` and provide its Base64 data, original 128-bit hex key and associated data. Use `AsconAEAD.seal` for new authenticated payloads. The SCE1 format is unchanged.
 
-On macOS 26 or newer, when Apple Foundation Models is available, the local model proposes a recipe from a short, non-secret description. Its output must match the allowed vocabulary. The model is not given plaintext, keys, or associated data. On other systems, or when the model is unavailable, enter a recipe manually.
-
-```bash
-swift run swift-crypt --lab
-```
-
-This lab path does not call SHA-256, HMAC, HKDF, PBKDF2, or `CryptVault`. The reversible transforms add no proven cryptographic strength. The lab is an experimental sandbox, not a validated replacement for SHA-256 or the `SCE1` format. A generated key is displayed once for later decryption; keep it private.
-
-Both experimental envelopes accept at most **1 MiB of plaintext when compression is enabled**. Uncompressed encryption keeps its existing input behavior. Choose compression only when the plaintext does not combine secrets with attacker-controlled content; the encrypted length can still disclose information. Compression can also increase the envelope size for some inputs.
-
-## Learning Demos
-
-- **[`CaesarCipher` and `VigenereCipher`](Sources/SwiftCryptEngine/Ciphers.swift):** Classical substitution examples.
-- **[`XORCipher`](Sources/SwiftCryptEngine/XORCipher.swift):** Repeating-key XOR with Base64 and Hex examples.
-- **`swift-crypt`:** Interactive menu for the library, lab, classical ciphers, and compression; `--demo` runs a scripted showcase.
-
-```bash
-swift run                     # Interactive menu
-swift run swift-crypt --demo  # Scripted showcase
-swift run swift-crypt --help
-```
-
-The classical ciphers are for learning and must not be used to protect sensitive data. The interactive menu adds color when the terminal supports it; set `NO_COLOR=1` to disable ANSI colors.
-
-## Requirements and Installation
-
-- **Swift:** 6.4 or newer (`Xcode 27.0+` on Apple platforms).
-- **Platforms:** Linux, macOS 14+, iOS 17+, tvOS 17+, watchOS 10+, and visionOS 1+. Foundation Models recipe generation requires macOS 26+ and an available model; manual `--lab` recipes work elsewhere.
-
-```bash
-git clone https://github.com/ChiefVenzox/SwiftCryptEngine.git
-cd SwiftCryptEngine
-swift build -c release
-swift test
-```
-
-To add the library with Swift Package Manager:
-
-```swift
-dependencies: [
-    .package(url: "https://github.com/ChiefVenzox/SwiftCryptEngine.git", from: "3.0.0")
-],
-targets: [
-    .target(name: "YourTarget", dependencies: ["SwiftCryptEngine"])
-]
-```
+Run `swift run swift-crypt --help` for commands, `swift run swift-crypt` for interactive encryption and compression examples, or `swift run swift-crypt --demo` for verification. The classical cipher APIs remain available for source compatibility and education. They are unsuitable for protecting sensitive data.
 
 ## Testing
 
-The Swift Testing suite covers official Ascon-AEAD128 known-answer vectors, SHA-256/HMAC and KDF vectors, `SCE1` and `SCL1` round trips and tamper rejection, optional compression and format compatibility, and classical ciphers. CLI smoke checks cover argument and input handling. These checks establish behavior against the tested cases; they do not constitute an independent audit.
-
-## Project Structure
-
-```text
-SwiftCryptEngine/
-├── Package.swift
-├── README.md
-├── SECURITY.md
-├── docs/CRYPTOGRAPHIC_RESEARCH.md
-├── Sources/
-│   ├── SwiftCryptEngine/
-│   │   ├── AsconAEAD.swift
-│   │   ├── CryptVault.swift                  # Experimental SCE1 envelope
-│   │   ├── LabCipher.swift                   # Experimental SCL1/SCL2 envelopes
-│   │   ├── PreEncryptionCompression.swift    # Optional Huffman/LZW envelope payloads
-│   │   ├── SHA256.swift
-│   │   ├── KeyDerivation.swift
-│   │   ├── CryptoSecurity.swift
-│   │   ├── HuffmanCoding.swift
-│   │   ├── LZW.swift
-│   │   ├── Ciphers.swift
-│   │   └── XORCipher.swift
-│   └── SwiftCryptEngineCLI/SwiftCryptEngineCLI.swift
-└── Tests/
-    ├── SwiftCryptEngineTests/
-    │   ├── SwiftCryptEngineTests.swift
-    │   ├── LabCipherTests.swift
-    │   └── PreEncryptionCompressionTests.swift
-    └── CLISmoke.py
-```
+The Swift suite compares search results against a Double-precision reference sort and covers malformed inputs, legacy envelope fixtures, compression, authentication and standard cryptographic test vectors. The MLX configuration also covers native tensors, block boundaries, encrypted cache integrity, Qwen2 reference tokens, KV growth, chunking, cancellation, local tokenization and a sharded Llama fixture. An Apple silicon test checks the Metal result against the greedy reference. For the portable CLI run `swift build --build-system native` followed by `python3 Tests/CLISmoke.py "$(swift build --build-system native --show-bin-path)/swift-crypt"`.
 
 ## Security Guidance
 

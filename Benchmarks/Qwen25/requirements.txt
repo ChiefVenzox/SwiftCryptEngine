@@ -1,0 +1,5 @@
+# Match the C++ MLX version shipped with mlx-swift 0.33.1.
+mlx==0.32.5
+mlx-lm==0.32.2
+transformers==5.27.1
+huggingface-hub==2.8.0
