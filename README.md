@@ -93,6 +93,29 @@ func complete(directory: URL, prompt: String) async throws -> String {
 }
 ```
 
+### Call the library from Objective-C
+
+The Swift API stays in place. On Apple platforms the package also exports `NSObject` classes that Objective-C can import from the generated `SwiftCryptEngine-Swift.h` header. Build the `SwiftCryptEngine` target, then include that header. Crypto, compression, portable search, and the vault use `NSData`, `NSString`, and `NSNumber`. Generation and tokenization require the `MLXBackend` or `MLXText` trait. `SCELanguageModel` loads a local checkpoint and returns token IDs. `SCETextTokenizer` loads asynchronously through a completion handler. Keep one model on one thread. Errors are returned as `NSError` in the `SwiftCryptEngine` domain.
+
+```objc
+#import "SwiftCryptEngine-Swift.h"
+
+NSError *error = nil;
+SCELanguageModel *model = [[SCELanguageModel alloc] initWithDirectory:modelURL
+                                                             device:@"metal"
+                                           useCheckpointPrecision:NO
+                                                              error:&error];
+SCEGeneration *result = [model generateWithTokenIDs:tokenIDs
+                                         maxTokens:128
+                                  prefillChunkSize:512
+                                       temperature:0
+                                 additionalStopIDs:@[]
+                                         stopOnEOS:YES
+                                             error:&error];
+```
+
+The Objective-C bridge calls the same Swift implementations. It does not replace the Swift types, and it does not expose `Span` overloads or the per-token Swift callback.
+
 Keep the tokenizer and model between calls. Each `generate` starts a fresh request. Loading merges Q/K/V and gate/up projection rows once. Metal uses MLXFast RMSNorm, RoPE and scaled dot-product attention with shared KV heads. Packed weights stay quantized during matrix multiplication. Only selected embedding rows are unpacked. Prefill projects just the final hidden row to vocabulary logits. During decode MLX schedules up to one step ahead and only reads the sampled token ID back into Swift. An extra queued step may finish after a stop token or cancellation and is discarded before returning.
 
 ### JSON CLI and measurements

@@ -144,6 +144,7 @@ def mlx_sample(model, request, device, precision):
 
     ids = []
     mx.synchronize(generation_stream)
+    mx.reset_peak_memory()
     start = perf_counter_ns()
     # The stock low-level API yields token IDs, skips detokenization and does
     # not stop at EOS. Leaving sampler and prompt_cache unset gives greedy
@@ -164,7 +165,7 @@ def mlx_sample(model, request, device, precision):
         raise RuntimeError("MLX-LM returned an incomplete sequence")
     return dict(device=device, precision=precision, promptTokens=len(request["tokenIDs"]),
                 tokenIDs=ids, firstMs=(first-start)/1e6, decodeMs=(last-first)/1e6,
-                totalMs=(done-start)/1e6)
+                totalMs=(done-start)/1e6, peakMemoryBytes=int(mx.get_peak_memory()))
 
 
 def check_sample(sample, request, device, precision):
@@ -178,6 +179,8 @@ def check_sample(sample, request, device, precision):
     if sample["totalMs"] + 1e-6 < sample["firstMs"] + sample["decodeMs"]:
         raise ValueError("inconsistent sample timing")
     sample["tokensPerSecond"] = (request["maxTokens"] - 1) * 1000 / sample["decodeMs"]
+    if "peakMemoryBytes" in sample and (not isinstance(sample["peakMemoryBytes"], int) or sample["peakMemoryBytes"] <= 0):
+        raise ValueError("invalid peakMemoryBytes")
 
 
 def summarize(pairs):
@@ -188,6 +191,9 @@ def summarize(pairs):
                    for key in ("firstMs", "decodeMs", "totalMs", "tokensPerSecond")}
         metrics["tokensPerSecondMAD"] = median(
             abs(t["tokensPerSecond"] - metrics["tokensPerSecond"]) for t in trials)
+        peaks = [t["peakMemoryBytes"] for t in trials if "peakMemoryBytes" in t]
+        if peaks:
+            metrics["peakMemoryBytes"] = median(peaks)
         stats[name] = metrics
     reference = pairs[0]["mlx-lm"]["tokenIDs"]
     differences = [i for p in pairs for name in ENGINES
@@ -219,11 +225,13 @@ def measure(engines, request, args, device, precision):
 def print_summary(case):
     result = case["summary"]
     print(f"\n{len(case['request']['tokenIDs'])} input / {case['request']['maxTokens']} output tokens")
-    print("Engine       tokens/s      MAD     first ms     total ms")
+    print("Engine       tokens/s      MAD     first ms     total ms     peak MB")
     for engine in ENGINES:
         s = result["medians"][engine]
+        peak = s.get("peakMemoryBytes")
+        peak_s = f"{peak/1e6:10.2f}" if peak else "       n/a"
         print(f"{engine:10} {s['tokensPerSecond']:10.2f} {s['tokensPerSecondMAD']:8.2f}"
-              f" {s['firstMs']:12.2f} {s['totalMs']:12.2f}")
+              f" {s['firstMs']:12.2f} {s['totalMs']:12.2f} {peak_s}")
     gain = result["verifiedGainPercent"]
     if gain is None:
         print(f"Output IDs differ at index {result['firstMismatchIndex']}. "

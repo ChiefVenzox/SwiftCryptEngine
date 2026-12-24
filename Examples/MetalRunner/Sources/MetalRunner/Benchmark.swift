@@ -1,4 +1,5 @@
 import Foundation
+import MLX
 import SwiftCryptEngine
 
 extension MetalRunner {
@@ -16,6 +17,7 @@ extension MetalRunner {
         let firstMs: Double
         let decodeMs: Double
         let totalMs: Double
+        let peakMemoryBytes: Int
     }
 
     /// One JSON line per independent request. Timing is local to this process,
@@ -27,6 +29,7 @@ extension MetalRunner {
             guard request.maxTokens >= 2 else { throw MLXInferenceError.invalidOptions }
             var first: ContinuousClock.Instant?
             var last: ContinuousClock.Instant?
+            Memory.peakMemory = 0
             let start = clock.now
             let output = try model.generate(
                 tokenIDs: request.tokenIDs, maxTokens: request.maxTokens,
@@ -45,7 +48,8 @@ extension MetalRunner {
                 promptTokens: output.promptTokens, tokenIDs: output.tokenIDs,
                 firstMs: start.duration(to: first) / .milliseconds(1),
                 decodeMs: first.duration(to: last) / .milliseconds(1),
-                totalMs: start.duration(to: done) / .milliseconds(1))
+                totalMs: start.duration(to: done) / .milliseconds(1),
+                peakMemoryBytes: Memory.peakMemory)
             var data = try JSONEncoder().encode(sample)
             data.append(0x0A)
             try FileHandle.standardOutput.write(contentsOf: data)

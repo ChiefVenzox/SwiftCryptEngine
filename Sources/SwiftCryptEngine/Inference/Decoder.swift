@@ -2,8 +2,15 @@
 import Foundation
 import MLX
 
-/// One request owns the cache. The current prefix is a view into blocks grown
-/// in increments, so appending a token does not concatenate the full history.
+/// Fused SwiGLU used by every decode and prefill MLP. Compilation matches the
+/// shapeless kernel MLX-LM applies, without changing the SiLU definition.
+private let compiledSwiGLU: @Sendable (MLXArray, MLXArray) -> MLXArray = compile(shapeless: true) {
+    gate, up in
+    (gate * sigmoid(gate)) * up
+}
+
+/// One request owns the cache. Capacity is reserved up to the request limit so
+/// appending a token writes into the existing buffer instead of concatenating.
 final class DecoderCache {
     private(set) var keys: MLXArray
     private(set) var values: MLXArray
@@ -11,7 +18,9 @@ final class DecoderCache {
 
     init(config: DecoderConfig, dtype: DType, limit: Int) {
         self.limit = limit
-        let shape = [1, config.numKeyValueHeads, min(256, limit), config.width]
+        // Allocate the request capacity once so prefill and decode never
+        // concatenate the growing history.
+        let shape = [1, config.numKeyValueHeads, limit, config.width]
         keys = MLXArray.zeros(shape, dtype: dtype)
         values = MLXArray.zeros(shape, dtype: dtype)
     }
@@ -64,7 +73,7 @@ struct TransformerDecoder {
             let residual = x + layer.output.project(attention)
             let gated = layer.gateUp.project(norm(residual, weight: layer.postNorm))
             let (gate, up) = gated.split(axis: -1)
-            x = residual + layer.down.project((gate * sigmoid(gate)) * up)
+            x = residual + layer.down.project(compiledSwiGLU(gate, up))
         }
         if !project { return x }
         let last = norm(x[(n - 1)..<n], weight: weights.finalNorm)
