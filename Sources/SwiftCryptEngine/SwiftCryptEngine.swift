@@ -38,6 +38,18 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
     case invalidLabRecipe
     /// Selected pre-encryption compression cannot encode this input within the supported limit.
     case invalidCompressionParameters
+    /// Payload or envelope exceeds the documented optimizer or understanding-engine size bound.
+    case oversizedPayload
+    /// Understanding-engine metadata is empty, duplicated, oversized, or contains disallowed characters.
+    case invalidUnderstandingMetadata
+    /// Understanding envelope header is malformed, inconsistent, or uses an unknown field value.
+    case malformedUnderstandingEnvelope
+    /// Understanding envelope specifies an unsupported wire-format version.
+    case unsupportedUnderstandingVersion(UInt8)
+    /// Understanding envelope SHA-256 digest does not match the reconstructed header and payload.
+    case checksumMismatch
+    /// Understanding envelope ended before a required header, payload, or digest field.
+    case truncatedUnderstandingEnvelope
 
     public var description: String {
         switch self {
@@ -71,6 +83,18 @@ public enum SwiftCryptError: Error, Sendable, Equatable, CustomStringConvertible
             return "Invalid lab recipe: choose one to three distinct supported transforms."
         case .invalidCompressionParameters:
             return "Compression input is too large or cannot be encoded."
+        case .oversizedPayload:
+            return "The payload or envelope exceeds the supported size limit."
+        case .invalidUnderstandingMetadata:
+            return "Understanding-engine metadata is invalid, duplicated, or exceeds size limits."
+        case .malformedUnderstandingEnvelope:
+            return "The understanding envelope is malformed, inconsistent, or uses an unknown field."
+        case .unsupportedUnderstandingVersion(let version):
+            return "Unsupported understanding envelope wire version: \(version)."
+        case .checksumMismatch:
+            return "Understanding envelope integrity check failed."
+        case .truncatedUnderstandingEnvelope:
+            return "The understanding envelope is truncated."
         }
     }
 }
