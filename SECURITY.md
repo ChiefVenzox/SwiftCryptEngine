@@ -30,8 +30,9 @@ especially when the issue also affects current code.
 SwiftCryptEngine is a Swift package with a library and a local interactive CLI.
 Its modern cryptographic APIs include `CryptVault`, `AsconAEAD`, `SHA256`/HMAC,
 `HKDF`, `PBKDF2`, key handling, and random byte generation. The package also
-contains Huffman and LZW compression and classical ciphers for education. It
-does not operate a hosted service, user accounts, or a network endpoint.
+contains Huffman and LZW compression, the `AIOptimizer` codec selector, `SCUE`
+understanding envelopes, and classical ciphers for education. It does not
+operate a hosted service, user accounts, or a network endpoint.
 
 Applications using the library are responsible for key storage, access
 control, and the data they place in associated data. The package processes
@@ -73,6 +74,9 @@ default and cap decompressed payloads at 1 MiB. Their ciphertext lengths are
 still observable. The standalone
 decompression APIs do not offer a universal decoded-size limit, so applications
 handling untrusted compressed data need resource limits at their own boundary.
+`AIOptimizer` and `UnderstandingEngine` reuse that 1 MiB bound. `SCUE` envelopes
+carry a SHA-256 digest for integrity checking; the digest does not authenticate
+a sender and does not provide confidentiality.
 Associated data is authenticated but not encrypted. The encryption APIs process
 complete values in memory and do not provide streaming file encryption.
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// Optional compression applied before authenticated encryption.
 /// Compression can reveal information through ciphertext length when secrets and attacker-controlled text are mixed.
-public enum CompressionMode: UInt8, CaseIterable, Sendable {
+public enum CompressionMode: UInt8, CaseIterable, Sendable, Hashable {
     case none = 0
     case huffman = 1
     case lzw = 2

@@ -10,7 +10,7 @@
 
 | Area | Contents |
 | :--- | :--- |
-| [Library](#library) | Ascon-AEAD128, SHA-256/HMAC, HKDF, PBKDF2, key handling, Huffman, and LZW. |
+| [Library](#library) | Ascon-AEAD128, SHA-256/HMAC, HKDF, PBKDF2, key handling, Huffman, LZW, AI Optimizer, and SCUE envelopes. |
 | [Experimental Lab](#experimental-lab) | `CryptVault`/`SCE1` and the `--lab`/`SCL1`/`SCL2` recipe sandbox. `SCE1` is **experimental, not independently audited**. |
 | [Learning Demos](#learning-demos) | Classical ciphers and the interactive `swift-crypt` showcase. |
 
@@ -63,6 +63,41 @@ let restored = try LZW.decompressThrowing(codes)
 ```
 
 Compression does not encrypt or authenticate data. Avoid compressing secrets together with attacker-controlled text before encryption because ciphertext length can reveal information.
+
+### AI Optimizer
+
+[`AIOptimizer`](Sources/SwiftCryptEngine/AIOptimizer.swift) measures byte size, Shannon entropy, repetition, UTF-8 validity, and a deterministic LLM token estimate, then selects `.none`, `.huffman`, or `.lzw`. It keeps the original bytes when compression would expand a small or high-entropy payload. Metrics include original size, optimized size, savings ratio, estimated token impact, chosen codec, and a rationale that does not include payload contents.
+
+```swift
+let sample = Array(String(repeating: "context window payload ", count: 64).utf8)
+let optimized = try AIOptimizer.optimize(
+    sample,
+    configuration: AIOptimizerConfiguration(contextTokenBudget: 2_048)
+)
+let restored = try AIOptimizer.restore(
+    optimized.encodedPayload,
+    codec: optimized.metrics.chosenCodec
+)
+```
+
+### Encode/Decode Understanding Engine
+
+[`UnderstandingEngine`](Sources/SwiftCryptEngine/UnderstandingEngine.swift) wraps a payload in a versioned `SCUE` envelope with role, schema, tags, codec, and a SHA-256 digest over the header and encoded bytes. The same envelope is available as compact binary or as an LLM-friendly Base64 text block. `schemaDescription()` explains the layout so other models can parse it. Decoding rejects truncated input, unknown versions, checksum mismatches, malformed headers, and oversized payloads.
+
+```swift
+let encoded = try UnderstandingEngine.encode(
+    payload: Array("Retrieve the tenant record.".utf8),
+    metadata: UnderstandingMetadata(
+        role: .user,
+        schema: "chat.turn",
+        tags: [try UnderstandingTag(key: "turn", value: "4")]
+    )
+)
+let decoded = try UnderstandingEngine.decodeText(encoded.textEnvelope)
+let summary = UnderstandingEngine.describe(decoded)
+```
+
+`SCUE` envelopes are integrity-checked, not encrypted. Use `AsconAEAD` or `CryptVault` when confidentiality or keyed authentication is required.
 
 ## Experimental Lab
 
@@ -159,7 +194,7 @@ targets: [
 
 ## Testing
 
-The Swift Testing suite covers official Ascon-AEAD128 known-answer vectors, SHA-256/HMAC and KDF vectors, `SCE1` and `SCL1` round trips and tamper rejection, optional compression and format compatibility, and classical ciphers. CLI smoke checks cover argument and input handling. These checks establish behavior against the tested cases; they do not constitute an independent audit.
+The Swift Testing suite covers official Ascon-AEAD128 known-answer vectors, SHA-256/HMAC and KDF vectors, `SCE1` and `SCL1` round trips and tamper rejection, optional compression and format compatibility, AI Optimizer codec selection, `SCUE` envelope round trips and rejection cases, and classical ciphers. CLI smoke checks cover argument and input handling. These checks establish behavior against the tested cases; they do not constitute an independent audit.
 
 ## Project Structure
 
@@ -180,6 +215,8 @@ SwiftCryptEngine/
 │   │   ├── CryptoSecurity.swift
 │   │   ├── HuffmanCoding.swift
 │   │   ├── LZW.swift
+│   │   ├── AIOptimizer.swift                 # Payload analysis and codec selection
+│   │   ├── UnderstandingEngine.swift         # SCUE LLM context envelopes
 │   │   ├── Ciphers.swift
 │   │   └── XORCipher.swift
 │   └── SwiftCryptEngineCLI/SwiftCryptEngineCLI.swift
@@ -187,7 +224,9 @@ SwiftCryptEngine/
     ├── SwiftCryptEngineTests/
     │   ├── SwiftCryptEngineTests.swift
     │   ├── LabCipherTests.swift
-    │   └── PreEncryptionCompressionTests.swift
+    │   ├── PreEncryptionCompressionTests.swift
+    │   ├── AIOptimizerTests.swift
+    │   └── UnderstandingEngineTests.swift
     └── CLISmoke.py
 ```
 
