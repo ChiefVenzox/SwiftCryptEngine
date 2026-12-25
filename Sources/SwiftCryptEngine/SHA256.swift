@@ -25,8 +25,8 @@ public struct SHA256: Sendable {
     public static func hash(_ span: Span<UInt8>) -> [UInt8] {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(span.count)
-        for byte in span {
-            bytes.append(byte)
+        for index in 0..<span.count {
+            bytes.append(span[index])
         }
         return hashBytes(bytes)
     }
