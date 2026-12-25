@@ -3,7 +3,7 @@ import Foundation
 /// Symmetric repeating-key bitwise XOR (`^`) cipher with Base64, Hex, and Swift 6.4 `Span<UInt8>` support.
 public struct XORCipher: Sendable {
 
-    /// Zero-copy repeating-key XOR over borrowed `Span<UInt8>` buffers using Swift 6.4 `Span` iteration.
+    /// Zero-copy repeating-key XOR over borrowed `Span<UInt8>` buffers using indexed `Span` access.
     @available(anyAppleOS 26.0, *)
     public static func process(_ input: Span<UInt8>, key: Span<UInt8>) -> [UInt8] {
         guard !input.isEmpty else { return [] }
@@ -12,16 +12,16 @@ public struct XORCipher: Sendable {
         result.reserveCapacity(input.count)
 
         if key.isEmpty {
-            for byte in input {
-                result.append(byte)
+            for index in 0..<input.count {
+                result.append(input[index])
             }
             return result
         }
 
         let keyCount = key.count
         var keyIndex = 0
-        for byte in input {
-            result.append(byte ^ key[keyIndex])
+        for index in 0..<input.count {
+            result.append(input[index] ^ key[keyIndex])
             keyIndex = (keyIndex + 1) % keyCount
         }
         return result

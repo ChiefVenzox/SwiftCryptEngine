@@ -476,8 +476,8 @@ public struct AsconAEAD: Sendable {
     private static func copySpan(_ span: Span<UInt8>) -> [UInt8] {
         var out: [UInt8] = []
         out.reserveCapacity(span.count)
-        for byte in span {
-            out.append(byte)
+        for index in 0..<span.count {
+            out.append(span[index])
         }
         return out
     }
