@@ -6,15 +6,29 @@
 [![Swift CI](https://github.com/ChiefVenzox/SwiftCryptEngine/actions/workflows/swift.yml/badge.svg)](https://github.com/ChiefVenzox/SwiftCryptEngine/actions/workflows/swift.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**SwiftCryptEngine** is a zero-dependency, pure-Swift package for cryptography, lossless compression, and interactive demonstrations. The README separates three areas:
+**SwiftCryptEngine** is a zero-dependency, pure-Swift package for authenticated encryption, hashing, key derivation, lossless compression, and interactive CLI demonstrations.
+
+Use the library when you need in-process crypto and compression APIs. Use `swift-crypt` when you want a local sandbox for the same algorithms. Classical ciphers are included for learning and must not protect sensitive data.
 
 | Area | Contents |
 | :--- | :--- |
 | [Library](#library) | Ascon-AEAD128, SHA-256/HMAC, HKDF, PBKDF2, key handling, Huffman, LZW, AI Optimizer, and SCUE envelopes. |
 | [Experimental Lab](#experimental-lab) | `CryptVault`/`SCE1` and the `--lab`/`SCL1`/`SCL2` recipe sandbox. `SCE1` is **experimental, not independently audited**. |
 | [Learning Demos](#learning-demos) | Classical ciphers and the interactive `swift-crypt` showcase. |
+| [Documentation](#documentation) | README, security policy, research notes, and wiki-style guides in [`docs/wiki`](docs/wiki/Home.md). |
 
 The [cryptographic research notes](docs/CRYPTOGRAPHIC_RESEARCH.md) discuss the designs and implementation. They are not an independent security audit.
+
+## Features
+
+- Pure-Swift **NIST SP 800-232 Ascon-AEAD128** with associated data
+- **SHA-256**, **HMAC-SHA256**, **HKDF**, and **PBKDF2**
+- OS-backed random bytes and `SymmetricKey` helpers
+- Deterministic **Huffman** archives and UTF-8 **LZW** compression
+- **AI Optimizer** codec selection for size and estimated LLM tokens
+- Versioned **SCUE** envelopes for integrity-checked context payloads
+- Experimental **CryptVault** (`SCE1`) and **`--lab`** (`SCL1`/`SCL2`) workflows
+- Interactive `swift-crypt` CLI with `--demo`, `--lab`, `--help`, and `--version`
 
 ## Library
 
@@ -165,6 +179,7 @@ Both experimental envelopes accept at most **1 MiB of plaintext when compression
 swift run                     # Interactive menu
 swift run swift-crypt --demo  # Scripted showcase
 swift run swift-crypt --help
+swift run swift-crypt --version
 ```
 
 The classical ciphers are for learning and must not be used to protect sensitive data. The interactive menu adds color when the terminal supports it; set `NO_COLOR=1` to disable ANSI colors.
@@ -174,11 +189,20 @@ The classical ciphers are for learning and must not be used to protect sensitive
 - **Swift:** 6.4 or newer (`Xcode 27.0+` on Apple platforms).
 - **Platforms:** Linux, macOS 14+, iOS 17+, tvOS 17+, watchOS 10+, and visionOS 1+. Foundation Models recipe generation requires macOS 26+ and an available model; manual `--lab` recipes work elsewhere.
 
+`String(validating:as:)` requires macOS 15 or newer, and the package currently declares macOS 14. On a macOS 26 host with the Xcode 27 SDK, build and test with an explicit triple:
+
 ```bash
 git clone https://github.com/ChiefVenzox/SwiftCryptEngine.git
 cd SwiftCryptEngine
 swift build -c release
 swift test
+```
+
+On macOS 26 with Xcode 27:
+
+```bash
+swift build --triple arm64-apple-macosx26.0
+swift test --triple arm64-apple-macosx26.0
 ```
 
 To add the library with Swift Package Manager:
@@ -196,6 +220,18 @@ targets: [
 
 The Swift Testing suite covers official Ascon-AEAD128 known-answer vectors, SHA-256/HMAC and KDF vectors, `SCE1` and `SCL1` round trips and tamper rejection, optional compression and format compatibility, AI Optimizer codec selection, `SCUE` envelope round trips and rejection cases, and classical ciphers. CLI smoke checks cover argument and input handling. These checks establish behavior against the tested cases; they do not constitute an independent audit.
 
+```bash
+swift test
+python3 Tests/CLISmoke.py "$(swift build --show-bin-path)/swift-crypt"
+swift run swift-crypt --demo
+```
+
+## Documentation
+
+- [Wiki-style guides](docs/wiki/Home.md): getting started, library API, experimental lab, CLI, testing, and security notes
+- [Security Policy](SECURITY.md): reporting and scope
+- [Cryptographic research notes](docs/CRYPTOGRAPHIC_RESEARCH.md): design discussion, not an audit
+
 ## Project Structure
 
 ```text
@@ -203,7 +239,9 @@ SwiftCryptEngine/
 ├── Package.swift
 ├── README.md
 ├── SECURITY.md
-├── docs/CRYPTOGRAPHIC_RESEARCH.md
+├── docs/
+│   ├── CRYPTOGRAPHIC_RESEARCH.md
+│   └── wiki/                                 # Guides mirrored for the GitHub wiki
 ├── Sources/
 │   ├── SwiftCryptEngine/
 │   │   ├── AsconAEAD.swift
