@@ -141,9 +141,10 @@ public final class MLXLanguageModel {
                     let next = temperature == 0 ? logits.argMax() :
                         MLXRandom.categorical(logits.asType(.float32) / temperature)
                     let pending = next.asType(.int32).reshaped(1)
-                    // Materialize slice updates with the prediction so lazy
-                    // cache graphs cannot retain earlier steps indefinitely.
-                    asyncEval([pending] + cache.flatMap { [$0.keys, $0.values] })
+                    // Keep the decode graph lazy through the sampled token.
+                    // Cache writes stay live as inputs to the next step, matching
+                    // MLX-LM, instead of forcing 56 extra cache evaluations.
+                    asyncEval(pending)
                     return pending
                 }
             }

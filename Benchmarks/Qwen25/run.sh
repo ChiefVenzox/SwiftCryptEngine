@@ -20,7 +20,11 @@ if [[ ! -x "$venv/bin/python" ]]; then
 fi
 "$venv/bin/python" -m pip install --disable-pip-version-check -q -r "$here/requirements.txt"
 derived="$root/.build/metal"
+# The package still declares macOS 14, but the macOS 27 SDK makes Span
+# iteration available only at a 27.0 deployment target. Default to the host
+# OS when it is newer so MetalRunner can compile on current Xcode.
+deploy="${MACOSX_DEPLOYMENT_TARGET:-$(sw_vers -productVersion)}"
 (cd "$root/Examples/MetalRunner" && xcodebuild -quiet -scheme MetalRunner \
     -configuration Release -destination 'platform=macOS,arch=arm64' \
-    -derivedDataPath "$derived" build)
+    -derivedDataPath "$derived" MACOSX_DEPLOYMENT_TARGET="$deploy" build)
 exec "$venv/bin/python" "$here/benchmark.py" "$@"
